@@ -8,7 +8,7 @@
  *   - provides a webserver to show sensor data in a browser
  *
  * License: 2-Clause BSD License
- * Copyright (c) 2023-2025 codingABI
+ * Copyright (c) 2023-2027 codingABI
  * For details see: License.txt
  *
  * External code parts of TFT_eSPI:
@@ -26,7 +26,7 @@
  * - Adafruit BME280 Library (by Adafruit)
  *
  * Hardware:
- * - ESP-WROOM-32 NodeMCU (Arduino IDE Board manager: "ESP32 Dev Model")
+ * - ESP-WROOM-32 NodeMCU (Arduino IDE Board manager: "ESP32 Dev Module")
  * - ILI9341 TFT with XPT2046-Touch
  * - PIR sensor AM312 to wakeup display from screensaver
  * - Passive buzzer
@@ -73,21 +73,36 @@
  * 20250105, Enable/Disable ESP-NOW by "define"
  * 20250105, Store line graph, last data set, mail alert and uptime to EEPROM to be restored after a reset
  * 20250105, Send uptime to Thingspeak
+ * 20250221, Change certain global vars to volatile (when changed in different tasks). Unify var names
+ * 20250222, Move defines to separate headerfile definitions.h
+ * 20250222, Enable RTC WDT
+ * 20250301, Create class spEEPROM for semaphore protected EEPROM access
+ * 20250301, Add classes for display elements
+ * 20250307, Show last display elements temperature, humidity and pressure in darker color, if no valid sensors values could not be received in last hour
+ * 20260117, Replace chartjs-plugin-crosshair.js from index.html with hoverIndicator (Because of error "Uncaught (in promise) TypeError: Cannot read properties of undefined (reading 'enabled')" without changes in index.html)
+ * 20260821, Add parity bit for sender 5 to detect 1-bit transmission errors
+ * 20261107, Update arduino-esp32 from 3.1.1 to 3.3.11 (IDF v5.5.5)
+ *           Do not use LoRa irq/callback anymore, because it causes device hangs after 30-60 days (SPI conflicts with display)
+ *           Increase EEPROM size from 512 to 1024
+ *           Increase stack for taskDisplay from 4400 to 4500
+ *           Reset LoRa, if no signal received for two days
+ *           Add button in info web page to reset min/max value and test the beeper
+ *           Increase internal temperature resolution to .1 degree.
+ *           - Sensor 1 sends 0.5 degree resolution => Signal format has changed!
+ *           - Sensor 2 sends float and 0.1 degree resolution is used
+ *           - Sensor 3 sends 1 degree resolution
+ *           Add parity bit for sender 1, 3, 6 to detect 1-bit transmission errors => Signal format has changed!
+ *           Move CSS webserver stuff in separate header file
+ *           Add QR code for the WiFi ap mode (The word “QR Code” is registered trademark of DENSO WAVE INCORPORATED)
+ *           Add button in info web page to start WiFi ap mode
+ *           Move pir check to display task
+ *           Replace humidity graph from sensor 1 in display with temperature graph from sensor 3
+ * 20270101, Add 0-line to graph on display
  */
 
-#include "secrets.h"
-
-#define DEBUG false // true for Serial.print
-#define SERIALDEBUG if (DEBUG) Serial
-
-// Blynk defines (must be defined before #include <BlynkSimpleEsp32.h>)
-#if DEBUG == true
-  #define BLYNK_PRINT Serial
-#endif
-#define BLYNK_NO_BUILTIN
-#define BLYNK_NO_FANCY_LOGO
-
 // Includes
+#include "definitions.h"
+#include "secrets.h"
 #include <esp_log.h>
 #include <core_version.h>
 #include <ESPmDNS.h>
@@ -95,11 +110,16 @@
 #include <WiFi.h>
 #include <EEPROM.h>
 #include <ArduinoOTA.h>
-//#define ESPNOWENABLED // Currently we does not need ESP-NOW and need to uncomment this line to enable ESP-NOW
-#ifdef ESPNOWENABLED
+#include <rtc_wdt.h>
+#ifdef ESPNOW_ENABLED
 #include <esp_now.h>
 #endif
 #include <LoRa.h>
+
+// For brownout check
+#include "soc/rtc_cntl_reg.h"
+#include "soc/soc.h"
+
 #include <TFT_eSPI.h>
 /* Don't forget to edit User_Setup.h from TFT_eSPI to define the pins:
 // ###### EDIT THE PIN NUMBERS IN THE LINES FOLLOWING TO SUIT YOUR ESP32 SETUP   ######
@@ -119,48 +139,11 @@
 #include "sensordata.h"
 #include <BlynkSimpleEsp32.h>
 #include <HTTPClient.h>
+#include <qrcode.h> // Builtin qrcode.h from Espressif (not QRCode from ricmoo)
 
-#define RCSIGNATURE (0b00111UL << 27) // Signature for 32-bit 433MHz signals (only the first 5 bits are the signature)
-#define SECS_PER_MIN 60
-#define SECS_PER_HOUR 3600
-#define SECS_PER_DAY 86400
-#define LORAPROTOCOL 99 // Marks a signal as LoRa signal in checkSignal()
+#include "spEEPROM.h"
 
-#define MAXSSIDLENGTH 30 // Maximum length of the WiFi SSID
-#define MAXPASSWORDLENGTH 30 // Maximum length of the WiFi password
-#define GRAPHDATAMAXITEMS 48 // Number of points for the line graph. 48 is a step size of 5 pixel (Width-1)/(GRAPHDATAMAXITEMS-1)
-
-// Maximum number of consecutive notifications to Blynk in case of battery warning of a sensor
-#define MAXLOWBATTERYNOTIFICATIONS 3
-
-// I/O-PINs
-#define BUZZER_PIN 27
-#define PIR_PIN 4
-#define RCSWITCH_PIN GPIO_NUM_35
-// I2C
-#define SDA_PIN 32
-#define SCL_PIN 33
-// LoRa (SPI MOSI=23, MISO=19, CLK=18, same pins as the TFT)
-#define LORA_NSS 26
-#define LORA_RST 21
-#define LORA_IRQ 34
-// TFT (Pins definitions for TFT see User_Setup.h in TFT_eSPI)
-#define TFT_LED 16
-#define TIRQ_PIN 25
-
-// Message IDs for display task
-#define ID_ALERT 1 // Power on display and show message
-#define ID_INFO 2 // Show message
-#define ID_DISPLAYON 3 // Power on display
-#define ID_REFESHBUTTONS 4 // Refresh button display
-#define ID_RESET 5 // Reset graph, battery states, min/max values
-#define ID_BEEP 6 // Beep
-
-// Time in MS, after the display will be blanked because of inactivity
-#define SCREENSAVERMS 20000
-
-#define TIMEZONE "CET-1CEST,M3.5.0/02,M10.5.0/03" // Timezone for Germany
-#define NTPSERVER "pool.ntp.org" // Configured NTP server
+// Global variables
 
 // Use only one cpu for our tasks to simplify interrupts and keeps CPU0 free for OS, WiFi ...
 #if CONFIG_FREERTOS_UNICORE
@@ -169,67 +152,57 @@
   static const BaseType_t g_appCpu = 1;
 #endif
 
-#define FORMAT_LittleFS_IF_FAILED false // Set to true if you want to format LitteFS on a new device
-#define MINFREESPACE_LittleFS (200*1024) // Below this free space level we need to delete oldest csv files
+// Semaphore protected variables stored in EEPROM
+spEEPROM_cstr g_WiFiSSID("",MAXSSIDLENGTH);
+spEEPROM_cstr g_WiFiPassword("",MAXPASSWORDLENGTH,true);
+spEEPROM_graph g_graph;
+spEEPROM_byte g_mailAlert((byte) false);
+spEEPROM_word g_uptime(0);
+spEEPROM_sensorData g_lastDataset;
+spEEPROM_sensorData g_minDataset;
+spEEPROM_sensorData g_maxDataset;
+spEEPROM_time_t g_last433MhzBathOn((time_t) 0);
+spEEPROM_time_t g_last433MhzBathOff((time_t) 0);
+spEEPROM_time_t g_last433MhzCafeOn((time_t) 0);
+spEEPROM_time_t g_last433MhzCafeOff((time_t) 0);
+spEEPROM_time_t g_last433MhzWiFiOn((time_t) 0);
+spEEPROM_time_t g_last433MhzWiFiOff((time_t) 0);
 
-// Internal logfile on LittleFS partition
-#define LOGFILE "/logfile.csv"
-#define BACKUPLOGFILE "/backuplogfile.csv"
-#define MAXLOGFILESIZE (32*1024)
-
-// CSV data files
-#define CSVBASEFOLDER "/"
-#define CSVFILEPREFIX "sn"
-#define CSVLASTFILE  "/sn999999.csv"
-
-// Global variables
 RCSwitch g_433MHzRCSwitch = RCSwitch(); // 433MHz Receiver
 
-bool g_ScreenSaverEnabled = true; // Screensaver on/off
-volatile bool g_SoundDisabled = false; // Buzzer on/off
-volatile bool g_PIREnabled = true; // PIR sensor on/off
-bool g_wifiEnabled = false; // Current WiFi status
-bool g_wifiSwitch = true; // WiFi switch on/off
-bool g_demoModeEnabled = false; // Demo mode status
-bool g_demoModeSwitch = false; // Demo mode switch on/off
-enum pendingStates { none, alert, clear };
-pendingStates g_pendingBlynkMailAlert = none; // pending events
+volatile bool v_switchScreenSaverEnabled = true; // True, when screensaver switch is enabled
+volatile bool v_switchSoundDisabled = false; // True, when buzzer switch is enabled
+volatile bool v_switchPIREnabled = true; // True, when PIR sensor switch is enabled
+volatile bool v_switchWiFiEnabled = true; // True, when WiFi switch is enabled
+volatile bool v_WiFiSTAMode = false; // True, when WiFi station mode is running
+volatile bool v_WiFiAPMode = false; // True, when WiFi accesspoint mode is running (if no WiFi credentials are found in EEPROM or the the device is powered on and WiFi fails)
+volatile bool v_WiFiAPModePending = false; // True, when WiFi accesspoint mode is requested
+volatile bool v_demoModeEnabled = false; // True, when Demo mode is enabled
+volatile bool v_switchDemoModeEnabled = false; // True, when Demo mode switch is enabled
+enum pendingStates { none, alert, clear }; // Mail alert states (none = Nothing to do, alert = Pending alert, clear = Pending clear alert )
+volatile pendingStates v_pendingBlynkMailAlert = none; // pending events
 enum beepTypes { DEFAULTBEEP, SHORTBEEP, LONGBEEP, HIGHSHORTBEEP, LASER }; // Beep types
 
-time_t g_lastStorageTime = -SECS_PER_HOUR;
-unsigned long g_lastNTPSyncMS = -SECS_PER_HOUR * 1000;
-time_t g_lastNTPTime = 0; // Last NTP-Sync
-time_t g_firstNTPTime = 0; // First NTP-Sync
+volatile time_t v_lastNTPTime = 0; // Last NTP-Sync
+volatile time_t v_firstNTPTime = 0; // First NTP-Sync
 
-unsigned long g_lastPIRChangeMS = 0;
-unsigned long g_lastWIFICheckMS = -SECS_PER_MIN * 1000;
-unsigned long g_lastBME280MS = -SECS_PER_MIN * 1000;
+unsigned long g_lastWIFICheckMS = -SECS_PER_MIN * 1000; // Last WiFi check (Init value enables first check as soon as possible)
 
 time_t g_nextWifiOn = 0; // Delayed WiFi start
-unsigned long g_lastMotDCheckMS = 0;
-bool g_motdShown = false; // Daily message at noon displayed?
 bool g_timeSet = false; // Is time valid?
 volatile bool v_touchedTFT = false; // Touch screen IRQ fired?
 volatile bool v_detectedPIR = false; // PIR sensor IRQ fired?
 
-Adafruit_BME280 bme; // BME280 I2C module
-bool g_BME280ready = false; // BME280 found?
+Adafruit_BME280 g_BME280; // BME280 I2C module
+volatile bool v_BME280ready = false; // True, when .begin for g_BME280 was successful
 
-volatile bool v_loraReceived = false; // True, when Lora IRQ triggers
-bool g_LORAready = false;
+volatile int v_LoRaReceived = 0; // LoRa received bytes
+volatile bool v_LoRaReady = false; // True, when LoRa receiver is initialized
 
-bool g_wifiAPMode = false; // AP-mode will be used, if no WiFi credentials are found in EEPROM or the the device is powered on and WiFi fails
+WiFiServer g_server(80); // Webserver on port 80
+byte g_buffer[1400]; // Buffer for webserver to improve low speed due TCP_NODELAY & Nagle's Algorithm
 
-WiFiServer g_server(80); // Webserver on port  80
-byte g_buffer[1400]; // // Buffer for webserver to improve low speed due TCP_NODELAY & Nagle's Algorithm
-
-TFT_eSPI g_tft = TFT_eSPI();
-/*
- * Definitions for scrolling area at the lower end of the screen
- * The scrolling area must be a integral multiple of TEXT_HEIGHT
- */
-#define TOP_FIXED_AREA 272 // Linenumbers of the non scrolling area on top of screen
-#define TEXT_HEIGHT 8 // Height of a text line in scrolled area
+TFT_eSPI g_tft = TFT_eSPI(); // TFT-Display
 
 // Handles for tasks
 TaskHandle_t g_handleTaskWebServer = NULL;
@@ -241,32 +214,25 @@ SemaphoreHandle_t g_semaphoreLittleFS; // for LittleFS
 SemaphoreHandle_t g_semaphoreBeep; // for buzzer
 SemaphoreHandle_t g_semaphoreWebserver; // for Webserver
 SemaphoreHandle_t g_semaphoreEEPROM; // for EEPROM
+SemaphoreHandle_t g_semaphoreHistoryBuffer; // for history buffer
 
 // Structure for a message to the display task
 #define MAXMSGLENGTH 40
 typedef struct {
-   byte id;
-   time_t timeStamp;
-   char strData[ MAXMSGLENGTH+1 ];
+   byte id = ID_NOP;
+   time_t timeStamp = 0;
+   char strData[ MAXMSGLENGTH+1 ] = "\0";
 } DisplayMessage;
 
 // Queues for the display
-QueueHandle_t displayMsgQueue; // Messages
-QueueHandle_t displayDatQueue; // Datasets
+QueueHandle_t g_displayMsgQueue; // Messages
+QueueHandle_t g_displayDatQueue; // Datasets
 
 // List of last saved sensor data for internal purposes (e.g. debugging)
-SensorDataBuffer dataHistoryBuffer;
+SensorDataBuffer g_dataHistoryBuffer;
 
 // Newest sensor data
 sensorData g_pendingSensorData;
-
-// Timestamp for other received known 433 MHz signals
-time_t g_last433MhzBathOn = 0;
-time_t g_last433MhzBathOff = 0;
-time_t g_last433MhzCafeOn = 0;
-time_t g_last433MhzCafeOff = 0;
-time_t g_last433MhzWifiOff = 0;
-time_t g_last433MhzWifiOn = 0;
 
 // ISR for Touch-Interrupt (Primarily to reliably exit screensaver after touch)
 void IRAM_ATTR TouchISR() {
@@ -278,12 +244,6 @@ void IRAM_ATTR PirISR() {
   v_detectedPIR = true;
 }
 
-// Callback for LoRa receiver
-void callbackLoraReceived(int packetSize) {
-  if (packetSize == 0) return;
-  v_loraReceived = true;
-}
-
 // Send data to ThingSpeak
 void sendToThingSpeak(float data,int field) {
   #define THINGSPEAKBASEURL "http://api.thingspeak.com/update"
@@ -291,7 +251,7 @@ void sendToThingSpeak(float data,int field) {
   char strData[MAXSTRDATALENGTH+1];
   HTTPClient http;
 
-  if (!g_wifiEnabled) return;
+  if (!v_WiFiSTAMode) return;
 
   snprintf(strData,MAXSTRDATALENGTH+1,"api_key=%s&field%i=%.2f",THINGSPEAKAPIKEY,field,data);
 
@@ -317,10 +277,40 @@ BLYNK_CONNECTED() {
   msg.id = ID_INFO;
   time(&msg.timeStamp);
   snprintf(msg.strData,MAXMSGLENGTH+1,"Connected to Blynk");
-  xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 }
 
-// Start WiFi in AP-mode to configure WiFi
+// When clients connects to AP
+void onStationConnected(WiFiEvent_t event, WiFiEventInfo_t info) {
+  DisplayMessage msg;
+
+  msg.id = ID_INFO;
+  snprintf(msg.strData,MAXMSGLENGTH+1,"Station %02X:%02X:%02X:%02X:%02X:%02X",
+    info.wifi_ap_staconnected.mac[0],
+    info.wifi_ap_staconnected.mac[1],
+    info.wifi_ap_staconnected.mac[2],
+    info.wifi_ap_staconnected.mac[3],
+    info.wifi_ap_staconnected.mac[4],
+    info.wifi_ap_staconnected.mac[5]);
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+
+  IPAddress IP = WiFi.softAPIP();
+
+  msg.id = ID_QRCODE;
+  time(&msg.timeStamp);
+  snprintf(msg.strData,MAXMSGLENGTH+1,"http://%d.%d.%d.%d/cfg",IP[0],IP[1],IP[2],IP[3]);
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+  msg.id = ID_INFO;
+  snprintf(msg.strData,MAXMSGLENGTH+1,"URL http://%d.%d.%d.%d/cfg",IP[0],IP[1],IP[2],IP[3]);
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+
+  msg.id = ID_BEEP;
+  time(&msg.timeStamp);
+  msg.strData[0]='\0';
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+}
+
+// Start WiFi in ap mode to configure WiFi
 void startAPMode() {
   #define RANDOMPASSWORDLENGTH 8
   char strRandomPassword[RANDOMPASSWORDLENGTH+1];
@@ -333,43 +323,39 @@ void startAPMode() {
   }
   strRandomPassword[RANDOMPASSWORDLENGTH] = '\0';
 
-  // start AP
+  // Start AP
   WiFi.mode(WIFI_AP);
   WiFi.softAP(HOSTNAME,strRandomPassword);
+  WiFi.onEvent(onStationConnected, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
   delay(1000);
 
   // Show AP connection data on display
+  msg.id = ID_QRCODE;
+  time(&msg.timeStamp);
+  snprintf(msg.strData,MAXMSGLENGTH+1,"WIFI:S:%s;T:WPA;P:%s;;",HOSTNAME,strRandomPassword);
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+
   IPAddress IP = WiFi.softAPIP();
   msg.id = ID_INFO;
   time(&msg.timeStamp);
-  snprintf(msg.strData,MAXMSGLENGTH+1,"Please connect to AP:");
-  xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+  snprintf(msg.strData,MAXMSGLENGTH+1,"Started WiFi access point");
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
   snprintf(msg.strData,MAXMSGLENGTH+1,"SSID %s", HOSTNAME);
-  xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
   snprintf(msg.strData,MAXMSGLENGTH+1,"Password %s", strRandomPassword);
-  xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
-  snprintf(msg.strData,MAXMSGLENGTH+1,"URL http://%d.%d.%d.%d/cfg",IP[0],IP[1],IP[2],IP[3]);
-  xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 
-  g_wifiAPMode = true; // Enable /cfg-Site on webserver
+  v_WiFiAPMode = true; // Enable /cfg-Site on webserver
+  v_switchWiFiEnabled = true; // Enable WiFi switch
 
   // Start webserver
   g_server.begin();
+  xSemaphoreGive( g_semaphoreWebserver );
 
-  // Loop because device will be reset by webserver
-  for (;;) {
-    if ((v_detectedPIR) && (g_PIREnabled)) {
-      if (millis() - g_lastPIRChangeMS > 1000) {
-        msg.id = ID_DISPLAYON;
-        time(&msg.timeStamp);
-        msg.strData[0]='\0';
-        xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
-        g_lastPIRChangeMS = millis();
-      }
-    }
-    v_detectedPIR = false;
-    vTaskDelay(10 / portTICK_PERIOD_MS);
-  }
+  msg.id = ID_REFESHBUTTONS;
+  time(&msg.timeStamp);
+  msg.strData[0]='\0';
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 }
 
 // Beep with passive buzzer
@@ -384,7 +370,7 @@ void beep(int type=DEFAULTBEEP) {
   portMUX_TYPE mutex = portMUX_INITIALIZER_UNLOCKED;
 
   // Use PWM to improve quality
-  if (!g_SoundDisabled) {
+  if (!v_switchSoundDisabled) {
     if (xSemaphoreTake( g_semaphoreBeep, BEEP_SEMAPHORETIMEOUTMS / portTICK_PERIOD_MS) == pdTRUE) {
       switch(type) {
         case DEFAULTBEEP: // 500 Hz for 200ms
@@ -521,16 +507,13 @@ bool isValidCSVFilename(const char *strFilename) {
 // Reset ESP
 void reset() {
   SERIALDEBUG.println("Reset...");
-
-  portMUX_TYPE mutex = portMUX_INITIALIZER_UNLOCKED;
-  portENTER_CRITICAL(&mutex); // Prevents task switches while waiting
-  delay(2000);
-  portEXIT_CRITICAL(&mutex);
-
+  for (int i=0;i<2;i++) {
+    delay(1000);
+  }
   ESP.restart();
 }
 
-#ifdef ESPNOWENABLED
+#ifdef ESPNOW_ENABLED
 
 // callback function for received ESP-NOW packages
 void OnDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, int len) {
@@ -543,7 +526,7 @@ void OnDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, in
   msg.id= ID_INFO;
   time(&msg.timeStamp);
   snprintf(msg.strData,MAXMSGLENGTH+1,"ESP-NOW from %s",strMac);
-  xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 }
 
 #endif
@@ -569,7 +552,7 @@ void checkFreeSpace() {
     snprintf(msg.strData,MAXMSGLENGTH+1,"%d%% disk used",100 *usedBytes/totalBytes);
     msg.id= ID_INFO;
     time(&msg.timeStamp);
-    xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+    xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 
     if (totalBytes - usedBytes >=  MINFREESPACE_LittleFS) { // Nothing to do
       SERIALDEBUG.println("Freespace is OK");
@@ -604,7 +587,7 @@ void checkFreeSpace() {
       msg.id= ID_INFO;
       time(&msg.timeStamp);
       snprintf(msg.strData,MAXMSGLENGTH+1,"Remove %s",oldestFilename.c_str());
-      xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+      xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
       LittleFS.remove(oldestFilename); // Delete file
     }
     xSemaphoreGive( g_semaphoreLittleFS );
@@ -615,7 +598,7 @@ void checkFreeSpace() {
 
 // Enable WiFi
 void WiFiOn() {
-  byte wifiRetry=0;
+  byte WiFiRetry=0;
   byte mac[6];
   #define MAXMACLENGTH 17
   char strMac[MAXMACLENGTH+1];
@@ -624,77 +607,79 @@ void WiFiOn() {
   char strWifiSSID[MAXSSIDLENGTH+1]="";
   char strWifiPassword[MAXPASSWORDLENGTH+1]="";
 
-  getWiFiConnectionDataFromEEPROM(strWifiSSID,strWifiPassword);
+  g_WiFiSSID.getFromEEPROM(strWifiSSID);
+  g_WiFiPassword.getFromEEPROM(strWifiPassword);
 
-  if (strlen(strWifiSSID)==0) { // No WiFi config found in EEPROM
+  if ((strlen(strWifiSSID)==0) && (!v_WiFiAPMode)) { // No WiFi config found in EEPROM
     SERIALDEBUG.println("Alert: no ssid configured");
     msg.id = ID_ALERT;
     time(&msg.timeStamp);
     snprintf(msg.strData,MAXMSGLENGTH+1,"No WiFi SSID configured");
-    xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+    xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
     startAPMode();
-    // This line will never be reached, because the configuration waits for a reset by the webserver (exception would be a semaphore timeout for display or button)
-  } else {
+    return;
+  } else if (!v_WiFiAPMode) {
     msg.id= ID_INFO;
     time(&msg.timeStamp);
     snprintf(msg.strData,MAXMSGLENGTH+1,"Startup WiFi to %s",strWifiSSID);
-    xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+    xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 
     WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);  // Fix to make setHostname working without delay
     WiFi.persistent(false);
 
     WiFi.begin(strWifiSSID, strWifiPassword);
-    WiFi.setHostname(HOSTNAME);
-
     SERIALDEBUG.print("WiFi to ");
     SERIALDEBUG.print(strWifiSSID);
+    // Clear password from RAM
+    for (int i=0;i<strlen(strWifiPassword);i++) strWifiPassword[i] = '\0';
 
-    while ((WiFi.status() != WL_CONNECTED) && (wifiRetry <= 20)) {
-      wifiRetry++;
+    WiFi.setHostname(HOSTNAME);
+
+    while ((WiFi.status() != WL_CONNECTED) && (WiFiRetry <= 20)) {
+      WiFiRetry++;
       delay(500);
       SERIALDEBUG.print(".");
     }
 
     if (WiFi.status() != WL_CONNECTED) { // Connection failed
-      if (g_demoModeSwitch) return; // Demo modus switch was touched during WiFi connection => do nothing
-      if ((!g_timeSet)) { // If time is not valid
+      if (!g_timeSet) { // If time is not valid
         if (rtc_get_reset_reason(0)==12) { // SW_CPU_RESET => Reset
           SERIALDEBUG.println("Alert: WiFi timeout => Reset");
           msg.id = ID_ALERT;
           time(&msg.timeStamp);
           snprintf(msg.strData,MAXMSGLENGTH+1,"WiFi timeout => reset");
-          xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+          xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
           vTaskDelay(2000 / portTICK_PERIOD_MS);
           reset();
         } else {
-           // powered on and no WiFi is working => Goto AP-mode to configure WiFi
+           // powered on and no WiFi is working => Goto ap mode to configure WiFi
           msg.id = ID_ALERT;
           time(&msg.timeStamp);
           snprintf(msg.strData,MAXMSGLENGTH+1,"WiFi timeout => reconfig");
-          xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+          xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
           startAPMode();
-          // This line will never be reached, because the configuration waits for a reset by the webserver (exception would be a semaphore timeout for display or button)
+          return;
         }
       } else {
         msg.id = ID_ALERT;
         time(&msg.timeStamp);
         snprintf(msg.strData,MAXMSGLENGTH+1,"WiFi timeout => continue");
-        xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+        xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
       }
     } else {
-      #ifdef ESPNOWENABLED
+#ifdef ESPNOW_ENABLED
       // Init ESP-NOW
       if (esp_now_init() != ESP_OK) {
         msg.id = ID_ALERT;
         time(&msg.timeStamp);
         snprintf(msg.strData,MAXMSGLENGTH+1,"ESP-NOW failed");
-        xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+        xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
       } else {
         // Once ESP-NOW is successfully Init, we will register for recv CB to
         // get recv packer info
         esp_now_register_recv_cb(OnDataRecv);
       }
-      #endif
+#endif
       // Show ip config
       SERIALDEBUG.println();
       SERIALDEBUG.print("Hostname: ");
@@ -713,25 +698,25 @@ void WiFiOn() {
       SERIALDEBUG.print("MAC: ");
       snprintf(strMac,MAXMACLENGTH+1,"%02X:%02X:%02X:%02X:%02X:%02X",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
       SERIALDEBUG.println(strMac);
-      g_wifiEnabled = true;
-      g_wifiSwitch = true;
+      v_WiFiSTAMode = true;
+      v_switchWiFiEnabled = true;
 
       msg.id = ID_REFESHBUTTONS;
       time(&msg.timeStamp);
       msg.strData[0]='\0';
-      xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+      xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 
       msg.id = ID_INFO;
       time(&msg.timeStamp);
       snprintf(msg.strData,MAXMSGLENGTH+1,"Hostname %s",HOSTNAME);
-      xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+      xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 
       ip = WiFi.localIP();
       snprintf(msg.strData,MAXMSGLENGTH+1,"IP %i.%i.%i.%i",ip[0],ip[1],ip[2],ip[3]);
-      xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+      xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 
       snprintf(msg.strData,MAXMSGLENGTH+1,"MAC %s",strMac);
-      xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+      xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 
       ArduinoOTA
       .onStart([]() {
@@ -782,24 +767,33 @@ void WiFiOff() {
   msg.id=ID_INFO;
   time(&msg.timeStamp);
   snprintf(msg.strData,MAXMSGLENGTH+1,"Shutdown WiFi");
-  xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+
+  msg.id=ID_NOQRCODE;
+  time(&msg.timeStamp);
+  msg.strData[0]='\0';
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 
   Blynk.disconnect();
+
   ArduinoOTA.end();
   SERIALDEBUG.println("Shutdown WiFi");
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
-  g_wifiEnabled = false;
-  g_wifiSwitch = false;
+  v_WiFiSTAMode = false;
+  v_WiFiAPMode = false;
+  v_switchWiFiEnabled = false;
 
   msg.id = ID_REFESHBUTTONS;
   time(&msg.timeStamp);
   msg.strData[0]='\0';
-  xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 }
 
 // Daily status message
 void showMotD() {
+  static bool motdShown = false; // Daily message at noon displayed?
+
   DisplayMessage msg;
   time_t now;
   struct tm * ptrTimeinfo;
@@ -810,10 +804,10 @@ void showMotD() {
 
     if (ptrTimeinfo->tm_hour == 12) { // Only at noon
 
-      if (g_motdShown == false) {
+      if (motdShown == false) {
         unsigned int uptime = esp_timer_get_time()/1000/1000/SECS_PER_DAY;
-        if (uptime > getMaxUptimeFromEEPROM()) {
-          setMaxUptimeToEEPROM(uptime);
+        if (uptime > g_uptime.getFromEEPROM()) {
+          g_uptime.setToEEPROM(uptime);
         }
         if (uptime > 0) { // Send uptime to Thingspeak
           sendToThingSpeak(uptime,2);
@@ -821,7 +815,7 @@ void showMotD() {
         msg.id = ID_INFO;
         time(&msg.timeStamp);
         snprintf(msg.strData,MAXMSGLENGTH+1,"Uptime %u days",uptime);
-        xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+        xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 
         // Check free space
         checkFreeSpace();
@@ -835,16 +829,23 @@ void showMotD() {
           msg.id=ID_INFO;
           time(&msg.timeStamp);
           snprintf(msg.strData,MAXMSGLENGTH+1,"WiFi start at %02d:%02d",ptrTimeinfo->tm_hour,ptrTimeinfo->tm_min);
-          xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+          xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
         }
 
-        g_motdShown = true;
+        motdShown = true;
       }
-    } else g_motdShown = false;
+    } else motdShown = false;
   }
 }
 
 void setup() {
+  rtc_wdt_protect_off(); // Disable RTC WDT write protection
+  //Set stage 0 to trigger a system reset after timeout
+  rtc_wdt_set_stage(RTC_WDT_STAGE0, RTC_WDT_STAGE_ACTION_RESET_SYSTEM);
+  rtc_wdt_set_time(RTC_WDT_STAGE0, 60000); // Timeout in milliseconds
+  rtc_wdt_enable(); // Enable RTC WDT timer
+  rtc_wdt_protect_on(); // Enable RTC WDT write protection
+
   DisplayMessage msg;
 
   SERIALDEBUG.begin(115200);
@@ -854,7 +855,7 @@ void setup() {
   SERIALDEBUG.print("Compile time: ");
   SERIALDEBUG.println(__DATE__ " " __TIME__);
 
-  EEPROM.begin(512);
+  EEPROM.begin(1024);
 
   g_semaphoreEEPROM = xSemaphoreCreateBinary();
   configASSERT( g_semaphoreEEPROM );
@@ -862,6 +863,10 @@ void setup() {
 
   g_semaphoreWebserver = xSemaphoreCreateBinary();
   configASSERT( g_semaphoreWebserver );
+
+  g_semaphoreHistoryBuffer = xSemaphoreCreateBinary();
+  configASSERT( g_semaphoreHistoryBuffer );
+  xSemaphoreGive( g_semaphoreHistoryBuffer );
 
   g_semaphoreBeep = xSemaphoreCreateBinary();
   configASSERT( g_semaphoreBeep );
@@ -881,11 +886,11 @@ void setup() {
   setenv("TZ", TIMEZONE, 1);
   tzset();
 
-  displayMsgQueue = xQueueCreate(50,sizeof( DisplayMessage ) );
-  configASSERT( displayMsgQueue );
+  g_displayMsgQueue = xQueueCreate(50,sizeof( DisplayMessage ) );
+  configASSERT( g_displayMsgQueue );
 
-  displayDatQueue = xQueueCreate(5,sizeof( sensorData ) );
-  configASSERT( displayDatQueue );
+  g_displayDatQueue = xQueueCreate(5,sizeof( sensorData ) );
+  configASSERT( g_displayDatQueue );
 
   // Reset reason
   for (int i=0;i<ESP.getChipCores();i++) {
@@ -910,7 +915,7 @@ void setup() {
     }
     msg.id = ID_INFO;
     time(&msg.timeStamp);
-    xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+    xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
   }
 
   setupBME280();
@@ -929,7 +934,7 @@ void setup() {
     msg.id = ID_INFO;
     time(&msg.timeStamp);
     snprintf(msg.strData,MAXMSGLENGTH+1,"Disk %dk from %dk used",LittleFS.usedBytes() / 1024, LittleFS.totalBytes() / 1024);
-    xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+    xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
   }
   g_semaphoreLittleFS = xSemaphoreCreateBinary();
   configASSERT( g_semaphoreLittleFS );
@@ -950,7 +955,7 @@ void setup() {
     "taskWebServer",   // Name of the task (for debugging)
     3250,            // Stack size (bytes)
     NULL,            // Parameter to pass
-    1,               // Task priority (Prio 0 would reduce webserver performance to ~50%)
+    1,               // Task priority same as loop (Prio 0 would reduce webserver performance to ~50%)
     &g_handleTaskWebServer             // Task handle
     , g_appCpu
   );
@@ -959,7 +964,7 @@ void setup() {
   xTaskCreatePinnedToCore(
     taskDisplay ,    // Function that should be called
     "taskDisplay",   // Name of the task (for debugging)
-    4400,            // Stack size (bytes)
+    4500,            // Stack size (bytes)
     NULL,            // Parameter to pass
     0,               // Task priority
     &g_handleTaskDisplay             // Task handle
@@ -970,7 +975,7 @@ void setup() {
   msg.id = ID_INFO;
   time(&msg.timeStamp);
   snprintf(msg.strData,MAXMSGLENGTH+1,"Setup finished");
-  xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+  xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
 
   SERIALDEBUG.print("Setup finished on core ");
   SERIALDEBUG.println(xPortGetCoreID());
@@ -989,50 +994,65 @@ void loop() {
   time_t now;
   struct tm * ptrTimeinfo;
   byte maxLoops;
+  static time_t lastStorageTime = -SECS_PER_HOUR;
+  static unsigned long lastNTPSyncMS = -SECS_PER_HOUR * 1000;
+  static unsigned long lastMotDCheckMS = 0;
 
   ArduinoOTA.handle();
 
+  // Request to start WiFi ap mode
+  if (v_WiFiAPModePending) {
+    if (!v_WiFiAPMode) {
+      if (xSemaphoreTake( g_semaphoreWebserver, 10000 / portTICK_PERIOD_MS) == pdTRUE) {
+        g_server.end();
+        WiFiOff();
+        startAPMode();
+      } else {
+        SERIALDEBUG.println("Error: Webserver Semaphore Timeout");
+      }
+    }
+    v_WiFiAPModePending = false;
+  }
+
   // Turn demo mode on/off, if changed by gui button
-  if ((g_demoModeSwitch && !g_demoModeEnabled) || (!g_demoModeSwitch && g_demoModeEnabled)) {
-    g_demoModeEnabled = !g_demoModeEnabled; // Invert mode
+  if ((v_switchDemoModeEnabled && !v_demoModeEnabled) || (!v_switchDemoModeEnabled && v_demoModeEnabled)) {
+    v_demoModeEnabled = !v_demoModeEnabled; // Invert mode
     msg.id = ID_INFO;
     time(&msg.timeStamp);
-    if (g_demoModeEnabled) {
+    if (v_demoModeEnabled) {
       snprintf(msg.strData,MAXMSGLENGTH+1,"Enter demo mode");
     } else {
       snprintf(msg.strData,MAXMSGLENGTH+1,"Exit demo mode");
     }
-    xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
-
-    msg.strData[0]='\0';
-    // Reset graph, battery states, min/max values on display
-    msg.id = ID_RESET;
-    time(&msg.timeStamp);
-    xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
-    // Send empty data to display
-    if (g_demoModeEnabled) xQueueSend( displayDatQueue, ( void * ) &newSensorData, portMAX_DELAY );
+    xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+    if (v_demoModeEnabled) {
+      // Send empty data to display
+      xQueueSend( g_displayDatQueue, ( void * ) &newSensorData, portMAX_DELAY );
+    } else {
+      // Clear queue to prevent mixing pending demo and real data
+      xQueueReset( g_displayDatQueue );
+    }
   }
-  // Read PIR sensor
-  readPIR();
 
   // Daily status message at noon
-  if (millis() - g_lastMotDCheckMS >  SECS_PER_MIN * 1000) {
+  if (millis() - lastMotDCheckMS >  SECS_PER_MIN * 1000) {
     showMotD();
-    g_lastMotDCheckMS = millis();
+    lastMotDCheckMS = millis();
 
-    // Check for LoRa hang
-    if ((g_pendingSensorData.sensor5LastDataTime != 0) && !g_demoModeEnabled) {
+    // Check for LoRa hang (Perhaps https://arduino.stackexchange.com/questions/94389/lora-sx1278-stops-receiving-after-a-short-time)
+    if ((g_pendingSensorData.sensor5LastDataTime != 0) && !v_demoModeEnabled) {
       time(&now);
       if (now - g_pendingSensorData.sensor5LastDataTime > SECS_PER_DAY * 2) {
         Blynk.logEvent("alert","LoRa veraltet");
+        resetLoRa();
       }
     }
   }
-  if (!g_demoModeEnabled) {
+  if (!v_demoModeEnabled) {
     if(Blynk.connected()){ // Blynk, if only if connected, because the connection phase can block loop for several seconds
       Blynk.run();
       if (Blynk.connected()) {
-        switch (g_pendingBlynkMailAlert) {
+        switch (v_pendingBlynkMailAlert) {
           case none:break;
           // resolveAllEvents and resolveEvent from v1.2.0 (formerly clearEvent in 1.1.0) worked until ~02/2023 and stopped working (perhaps part of "Essential changes to FREE plan!")
           // case clear:Blynk.resolveAllEvents("mailalert");break; // resolveAllEvents is only allowed every 15 minutes
@@ -1043,7 +1063,7 @@ void loop() {
             Blynk.logEvent("info",strData); // Send to Blynk
             break;
         }
-        g_pendingBlynkMailAlert = none;
+        v_pendingBlynkMailAlert = none;
       }
     } else {
       if ((WiFi.status() == WL_CONNECTED) && g_timeSet) { // Connection to Blynk lost, but WiFi connected and time available => restart WiFi and thus Blynk
@@ -1051,12 +1071,13 @@ void loop() {
         msg.id = ID_INFO;
         time(&msg.timeStamp);
         snprintf(msg.strData,MAXMSGLENGTH+1,"Blynk lost=>Reset WiFi");
-        xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+        xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
         SERIALDEBUG.println("Error: connection to Blynk lost=>Reset WiFi");
         if (xSemaphoreTake( g_semaphoreWebserver, 10000 / portTICK_PERIOD_MS) == pdTRUE) {
           g_server.end();
           WiFiOff();
           WiFiOn();
+          g_lastWIFICheckMS = millis() - SECS_PER_MIN * 1000 + 10 * 1000; // Check WiFi and NTP sync in 10 secs
           g_server.begin();
           xSemaphoreGive( g_semaphoreWebserver );
         } else {
@@ -1066,7 +1087,7 @@ void loop() {
     }
 
     // Turn WiFi on/off if changed by gui button
-    if (!g_wifiSwitch && g_wifiEnabled) {
+    if (!v_switchWiFiEnabled && (v_WiFiSTAMode || v_WiFiAPMode)) {
       if (xSemaphoreTake( g_semaphoreWebserver, 10000 / portTICK_PERIOD_MS) == pdTRUE) {
         g_server.end();
         WiFiOff();
@@ -1074,9 +1095,11 @@ void loop() {
         SERIALDEBUG.println("Error: Webserver Semaphore Timeout");
       }
     }
-    if (g_wifiSwitch && !g_wifiEnabled) {
+    if (v_switchWiFiEnabled && !v_WiFiSTAMode) {
       WiFiOn();
       g_server.begin();
+      g_lastWIFICheckMS = millis() - SECS_PER_MIN * 1000 + 10 * 1000; // Check WiFi and NTP sync in 10 secs
+      lastNTPSyncMS = millis()-(SECS_PER_HOUR * 1000); // Allow next NTP sync as soon as possible
       xSemaphoreGive( g_semaphoreWebserver );
     }
 
@@ -1084,11 +1107,11 @@ void loop() {
     if (millis() - g_lastWIFICheckMS >  SECS_PER_MIN * 1000) {
 
       // When WiFi disconnected unexpectedly
-      if (g_wifiEnabled && (WiFi.status() != WL_CONNECTED)) {
+      if (v_WiFiSTAMode && (WiFi.status() != WL_CONNECTED)) {
         msg.id = ID_INFO;
         time(&msg.timeStamp);
         snprintf(msg.strData,MAXMSGLENGTH+1,"WiFi lost=>Reset WiFi");
-        xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+        xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
         SERIALDEBUG.println("Error: WiFi connection lost=>Reset WiFi");
         if (xSemaphoreTake( g_semaphoreWebserver, 10000 / portTICK_PERIOD_MS) == pdTRUE) {
           g_server.end();
@@ -1108,6 +1131,7 @@ void loop() {
         if (WiFi.status() != WL_CONNECTED) {
           WiFiOn();
           g_server.begin();
+          lastNTPSyncMS = millis()-(SECS_PER_HOUR * 1000); // Allow next NTP sync as soon as possible
           xSemaphoreGive( g_semaphoreWebserver );
         }
         g_nextWifiOn = 0;
@@ -1116,7 +1140,7 @@ void loop() {
     }
 
      // NTP sync once per hour
-    if (millis() - g_lastNTPSyncMS > SECS_PER_HOUR * 1000) {
+    if (millis() - lastNTPSyncMS > SECS_PER_HOUR * 1000) {
       time(&now);
       // Local time
       ptrTimeinfo = localtime ( &now );
@@ -1135,31 +1159,30 @@ void loop() {
               msg.id = ID_ALERT;
               time(&msg.timeStamp);
               snprintf(msg.strData,MAXMSGLENGTH+1,"No NTP");
-              xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+              xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
               SERIALDEBUG.println("Alert: Failed to obtain NTP time and no time known => Reset");
-                                
-              portMUX_TYPE mutex = portMUX_INITIALIZER_UNLOCKED;
-              portENTER_CRITICAL(&mutex); // Prevents task switches while waiting
+
               delay(5000);
-              portEXIT_CRITICAL(&mutex);
               reset();
             } else {
               msg.id = ID_INFO;
               time(&msg.timeStamp);
               snprintf(msg.strData,MAXMSGLENGTH+1,"No NTP");
-              xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+              xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
               SERIALDEBUG.println("Error: Failed to obtain NTP time");
             }
           } else {
-            time(&g_lastNTPTime);
+            time_t lastNTPTime = 0;
+            time(&lastNTPTime);
+            v_lastNTPTime = lastNTPTime;
             SERIALDEBUG.println(&timeinfo, "NTP-Time(Local TimeZone): %A, %B %d %Y %H:%M:%S");
-            if (!g_timeSet) g_firstNTPTime = g_lastNTPTime;
+            if (!g_timeSet) v_firstNTPTime = v_lastNTPTime;
             g_timeSet = true;
           }
         } else {
           SERIALDEBUG.println("Warning: no NTP without WiFi");
         }
-        g_lastNTPSyncMS = millis();
+        lastNTPSyncMS = millis();
       }
     }
   }
@@ -1168,14 +1191,14 @@ void loop() {
 
   processDemoMode();
 
-  if (g_timeSet || g_demoModeEnabled)  { // Only when time is valid or demo mode enabled
+  if (g_timeSet || v_demoModeEnabled)  { // Only when time is valid or demo mode enabled
     time(&now);
     ptrTimeinfo = localtime(&now); // Local time
 
     // Save sensor data once per hour at minute 0 to csv file, when data are available
-    if ((now - g_lastStorageTime > SECS_PER_HOUR - SECS_PER_MIN) && (ptrTimeinfo->tm_min==0) &&
+    if ((now - lastStorageTime > SECS_PER_HOUR - SECS_PER_MIN) && (ptrTimeinfo->tm_min==0) &&
       !( (g_pendingSensorData.sensor1LastDataTime == 0) && (g_pendingSensorData.sensor2LastDataTime == 0)
-      && (g_pendingSensorData.sensor3LastDataTime == 0) ) && !g_demoModeEnabled)  {
+      && (g_pendingSensorData.sensor3LastDataTime == 0) ) && !v_demoModeEnabled)  {
       SERIALDEBUG.println("Save data to storage");
 
       newSensorData = g_pendingSensorData;
@@ -1197,9 +1220,10 @@ void loop() {
       if ((newSensorData.sensor1LowBattery != NOVALIDLOWBATTERY)
         && (newSensorData.sensor1Temperature != NOVALIDTEMPERATUREDATA)
         && (newSensorData.sensor1Humidity != NOVALIDHUMIDITYDATA)) {
-        snprintf(strTempData,MAXSTRDATALENGTH+1,"%s;%d;%d;%d",strData,
+        snprintf(strTempData,MAXSTRDATALENGTH+1,"%s;%d;%d,%d;%d",strData,
           newSensorData.sensor1LowBattery,
-          newSensorData.sensor1Temperature,
+          newSensorData.sensor1Temperature/10,
+          newSensorData.sensor1Temperature%10,
           newSensorData.sensor1Humidity
           );
       } else {
@@ -1210,13 +1234,14 @@ void loop() {
       if ((newSensorData.sensor2Temperature != NOVALIDTEMPERATUREDATA)
         && (newSensorData.sensor2Humidity != NOVALIDHUMIDITYDATA)
         && (newSensorData.sensor2Pressure != NOVALIDPRESSUREDATA)){
-        snprintf(strTempData,MAXSTRDATALENGTH+1,"%s;%d;%d;%d",strData,
-          newSensorData.sensor2Temperature,
+        snprintf(strTempData,MAXSTRDATALENGTH+1,"%s;%d,%d;%d;%d",strData,
+          newSensorData.sensor2Temperature/10,
+          newSensorData.sensor2Temperature%10,
           newSensorData.sensor2Humidity,
           newSensorData.sensor2Pressure
           );
         // Send sensor 2 to Blynk (because sensor 2 is builtin and has always data)
-        Blynk.virtualWrite(V5, newSensorData.sensor2Temperature);
+        Blynk.virtualWrite(V5, newSensorData.sensor2Temperature/10.0f);
         Blynk.virtualWrite(V6, newSensorData.sensor2Humidity);
         Blynk.virtualWrite(V3, newSensorData.sensor2Pressure);
       } else {
@@ -1227,11 +1252,12 @@ void loop() {
       if ((newSensorData.sensor3LowBattery != NOVALIDLOWBATTERY)
         && (newSensorData.sensor3Temperature != NOVALIDTEMPERATUREDATA)
         && (newSensorData.sensor3Humidity != NOVALIDHUMIDITYDATA)) {
-        snprintf(strTempData,MAXSTRDATALENGTH+1,"%s;%d;%d;%d;%d;%d",strData,
+        snprintf(strTempData,MAXSTRDATALENGTH+1,"%s;%d;%d;%d;%d,%d;%d",strData,
           newSensorData.sensor3LowBattery,
           newSensorData.sensor3Switch1,
           newSensorData.sensor3Switch2,
-          newSensorData.sensor3Temperature,
+          newSensorData.sensor3Temperature/10,
+          newSensorData.sensor3Temperature%10,
           newSensorData.sensor3Humidity
           );
       } else {
@@ -1248,19 +1274,22 @@ void loop() {
         msg.id=ID_ALERT;
         time(&msg.timeStamp);
         snprintf(msg.strData,MAXMSGLENGTH+1,"file write error %i",RC);
-        xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+        xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
       } else {
         // Send data to display, if save to csv was successful
-        xQueueSend( displayDatQueue, ( void * ) &newSensorData, portMAX_DELAY );
+        xQueueSend( g_displayDatQueue, ( void * ) &newSensorData, portMAX_DELAY );
       }
 
       // Save data to HistoryBuffer for debugging...
-      if (dataHistoryBuffer.isFull()) { dataHistoryBuffer.removeFirst(); }
-      if (!dataHistoryBuffer.addLast(newSensorData)){
+      xSemaphoreTake( g_semaphoreHistoryBuffer, portMAX_DELAY );
+      if (g_dataHistoryBuffer.isFull()) { g_dataHistoryBuffer.removeFirst(); }
+      bool RC = g_dataHistoryBuffer.addLast(newSensorData);
+      xSemaphoreGive( g_semaphoreHistoryBuffer );
+      if (!RC) {
         msg.id=ID_INFO;
         time(&msg.timeStamp);
         snprintf(msg.strData,MAXMSGLENGTH+1,"History add fails");
-        xQueueSend( displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+        xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
       }
 
       // Prevent rarely sensor data from hourly reset
@@ -1281,7 +1310,7 @@ void loop() {
 
       // Reset pending sensor data
       g_pendingSensorData = emptySensorData;
-      time(&g_lastStorageTime);
+      time(&lastStorageTime);
     }
 
     // ASK 433 MHz signals
@@ -1289,7 +1318,9 @@ void loop() {
 
     // LoRa signals
     checkForLoRaSignals();
-
-    vTaskDelay(10 / portTICK_PERIOD_MS); // Give >Prio0-tasks a chance
   }
+
+  rtc_wdt_feed();
+
+  vTaskDelay(10 / portTICK_PERIOD_MS); // Give lower priority tasks a chance
 }

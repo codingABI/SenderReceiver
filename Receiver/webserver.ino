@@ -1,10 +1,9 @@
 /* ----------- Stuff for the webserver ----------
  * License: 2-Clause BSD License
- * Copyright (c) 2023-2025 codingABI
+ * Copyright (c) 2023-2027 codingABI
  */
 
-// Inline background pattern for webpages (My first svg background pattern :-) )
-#define BACKGROUNDPATTERN "        background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='24'%3E%3Cpath stroke='none' fill='%23252525' d='M23,4l-8 -4l-8 4l16 8l16 -8l-8 -4z M7,12 l-8 4v8l16 -8z M39,12 l8 4l2 -1v8l-2 1-16 -8z'/%3E%3Cpath stroke='none' fill='%23171717' d='M15,0l8 4v-5h-8zM23,12v13h-6l-2 -1v-8l-8 -4v-8zM31 0l8 4v8l8 4l2 -1v-18h-18zM31 16v8l2 1h14v-1z'/%3E%3Cpath stroke='%23000000' stroke-width='1' stroke-linecap='round' stroke-linejoin='round' fill='none' d='M23,-1v5l-8 -4v-1m0 1l-8 4l16 8l16 -8l-8 -4v-1m0 1l-8 4m-16 0v8l8 4v8m-2 1l2 -1l2 1m-2 -9l-16 8v1m0 -1l-2 -1m2 -7v-16l-2 -1m2 1l2 -1m-4 16l2 1l8 -4m16 0v13m6 0l2 -1l2 1m-2 -1v-8l8 -4v-8m10 19l-2 1v1m0 -1l-16 -8m8 -4l8 4l2 -1l-2 1v-16l-2 -1m2 1l2 -1'/%3E%3C/svg%3E\")"
+#include "CSS.h"
 
 // Task for a simple webserver
 void taskWebServer(void * parameter) {
@@ -58,7 +57,15 @@ void taskWebServer(void * parameter) {
           }
           if (c == '\n' && currentLineIsBlank) { // After a blank line the header is complete
             strFile[0] = '\0';
-            if (g_wifiAPMode && strncmp(strHeader,"POST /cfg HTTP/1.1",18) == 0) { // POST-requests for configuration changes are only allowed in AP mode
+            bool bCfgPost = false;
+            bool bInfoPost = false;
+
+            // Check POST header
+            if (strncmp(strHeader,"POST /cfg HTTP/1.1",18) == 0) bCfgPost = true;
+            if (strncmp(strHeader,"POST /info.html HTTP/1.1",24) == 0) bInfoPost = true;
+
+            // POST requests?
+            if ((v_WiFiAPMode && bCfgPost) || bInfoPost) {
               strHeader[0] = '\0';
               payloadTooLarge = false;
               while(client.available()) { // Read payload
@@ -70,18 +77,48 @@ void taskWebServer(void * parameter) {
               if (payloadTooLarge) {
                 client.println("HTTP/1.1 413 Payload Too Large\r\n");
               } else {
-                char strWifiSSID[MAXSSIDLENGTH+1] = "";
-                char strWifiPassword[MAXPASSWORDLENGTH+1] = "";
-                SERIALDEBUG.print("New WiFi config received");
-                parse(strHeader,"a",strWifiSSID,MAXSSIDLENGTH,false);
-                urlDecode(strWifiSSID);
-                parse(strHeader,"b",strWifiPassword,MAXPASSWORDLENGTH,false);
-                urlDecode(strWifiPassword);
-                SendConfigChangeToClient(&client,strWifiSSID,strWifiPassword);
+                if (v_WiFiAPMode && bCfgPost) { // POST request on cfg page in ap mode
+                  char strWifiSSID[MAXSSIDLENGTH+1] = "";
+                  char strWifiPassword[MAXPASSWORDLENGTH+1] = "";
+                  SERIALDEBUG.print("New WiFi config received");
+                  parse(strHeader,"a",strWifiSSID,MAXSSIDLENGTH,false);
+                  urlDecode(strWifiSSID);
+                  parse(strHeader,"b",strWifiPassword,MAXPASSWORDLENGTH,false);
+                  urlDecode(strWifiPassword);
+                  SendConfigChangeToClient(&client,strWifiSSID,strWifiPassword);
+                } else if (bInfoPost) { // POST request on info page (Currently only one value per request is supported)
+                  DisplayMessage msg;
+                  #define MAXVALUELENGTH 11
+                  char strValue[MAXVALUELENGTH+1] = "";
+                  parse(strHeader,"command",strValue,MAXVALUELENGTH,false);
+                  if (strcmp(strValue,"resetminmax")==0) {
+                    msg.id = ID_RESETMINMAX;
+                    time(&msg.timeStamp);
+                    xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+                  }
+                  if (strcmp(strValue,"apmode")==0) {
+                    client.println("HTTP/1.1 204 No Content\r\n");
+                    client.stop();
+                    v_WiFiAPModePending = true;
+                  }
+                  if (strcmp(strValue,"beep")==0) {
+                    msg.id = ID_BEEP;
+                    time(&msg.timeStamp);
+                    xQueueSend( g_displayMsgQueue, ( void * ) &msg, portMAX_DELAY );
+                  }
+                  if (msg.id != ID_NOP) {
+                    // Ok
+                    client.println("HTTP/1.1 204 No Content\r\n");
+                  } else {
+                    // No known attribute found in POST request
+                    SERIALDEBUG.println("Warning: Unknown POST request");
+                    client.println("HTTP/1.1 400 Bad Request\r\n");
+                  }
+                }
               }
               break;
             } else if (strncmp(strHeader,"GET /",5) == 0) { // "common" GET-request...
-              // get GET and file name from header
+              // Get GET and file name from header
               ptrString = strstr(strHeader, " HTTP/1.1");
               if (ptrString != NULL) {
                 ptrString[0] = '\0';
@@ -96,47 +133,42 @@ void taskWebServer(void * parameter) {
                 SERIALDEBUG.println("Warning: No HTTP/1.1 in header found");
                 strFile[0] = '\0';
               }
-            }
-            if (strcmp(strFile, "/favicon.ico") == 0) {
-              SendFileToClient(&client, strFile, "Cache-Control: public, max-age=31536000\r\n"
-                "X-Content-Type-Options: nosniff\r\n"
-                "Content-Type: image/x-icon\r\n");
-              break;
-            }
-            if (strcmp(strFile, "/test.csv") == 0) { // Test file for performance tests
-              SendTestFileToClient(&client, strFile, "Content-Type: Content-Type: text/csv; charset=utf-8");
-              break;
-            }
-            if (strcmp(strFile, "/chartbackground.png") == 0) {
-              SendFileToClient(&client, strFile, "Content-Type: image/png");
-              break;
-            }
-            if ((strcmp(strFile, "/") == 0) || strcmp(strFile, "/index.html") == 0) {
-              SendFileToClient(&client, "/index.html", "Content-Type: text/html; charset=utf-8");
-              break;
-            }
-            if (strcmp(strFile + strlen(strFile) - 4 , ".csv") == 0) {
-              SendFileToClient(&client, strFile, "Content-Type: text/csv; charset=utf-8");
-              break;
-            }
-            if (strcmp(strFile, "/files.json") == 0) {
-              SendFilesJsonToClient(&client);
-              break;
-            }
-            if (strcmp(strFile, "/info.html") == 0) {
-              SendInfoToClient(&client);
-              break;
-            }
-            if (g_wifiAPMode && strcmp(strFile, "/cfg") == 0) { // WiFi config page is only allowed in AP mode
-              SendConfigPageToClient(&client);
-              break;
-            }
+              if (strcmp(strFile, "/favicon.ico") == 0) {
+                SendFileToClient(&client, strFile, "Cache-Control: public, max-age=31536000\r\n"
+                  "X-Content-Type-Options: nosniff\r\n"
+                  "Content-Type: image/x-icon\r\n");
+                break;
+              }
+              if (strcmp(strFile, "/test.csv") == 0) { // Test file for performance tests
+                SendTestFileToClient(&client, strFile, "Content-Type: Content-Type: text/csv; charset=utf-8");
+                break;
+              }
+              if ((strcmp(strFile, "/") == 0) || strcmp(strFile, "/index.html") == 0) {
+                SendFileToClient(&client, "/index.html", "Content-Type: text/html; charset=utf-8");
+                break;
+              }
+              if (strcmp(strFile + strlen(strFile) - 4 , ".csv") == 0) {
+                SendFileToClient(&client, strFile, "Content-Type: text/csv; charset=utf-8");
+                break;
+              }
+              if (strcmp(strFile, "/files.json") == 0) {
+                SendFilesJsonToClient(&client);
+                break;
+              }
+              if (strcmp(strFile, "/info.html") == 0) {
+                SendInfoToClient(&client);
+                break;
+              }
+              if (v_WiFiAPMode && strcmp(strFile, "/cfg") == 0) { // WiFi config page is only allowed in ap mode
+                SendConfigPageToClient(&client);
+                break;
+              }
 
-            // Send error 404 for other requests
-            client.println("HTTP/1.1 404 Not Found\r\n");
-            break;
+              // Send error 404 for other requests
+              client.println("HTTP/1.1 404 Not Found\r\n");
+              break;
+            }
           }
-
           if (c == '\n') { // Linefeed
             // Begin of a new, empty line
             currentLineIsBlank = true;
@@ -154,7 +186,7 @@ void taskWebServer(void * parameter) {
       SERIALDEBUG.println("client disconnected");
     }
     xSemaphoreGive( g_semaphoreWebserver );
-    vTaskDelay(10 / portTICK_PERIOD_MS);
+    vTaskDelay(10 / portTICK_PERIOD_MS); // Give lower priority tasks a chance
   }
 }
 
@@ -214,8 +246,7 @@ void SendTestFileToClient(WiFiClient *client, char *strFile, char *strHeader) {
   client->println("Connection: close\r\n");
 
   for (int i=0;i < 100;i++) {
-
-    client->write(g_buffer,1400); // Send buffer to client
+    client->write(g_buffer,sizeof(g_buffer)); // Send buffer to client
   }
 }
 
@@ -244,77 +275,36 @@ void SendInfoToClient(WiFiClient *client) {
   client->println();
   client->println(R"html(<!DOCTYPE HTML>
 <html lang="de">
-  <head>
-    <meta charSet="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="device information">
-    <title>Info</title>
-    <style>
-      body {
-        background-color:#202020;
-        color:white;
-        margin:0;
-        padding:0;)html");
-  client->print(BACKGROUNDPATTERN);
-  client->println(";");
-  client->println(R"html(        font-family:'Helvetica Neue', 'Helvetica', 'Arial', sans-serif;
-      }
-      a:link, a:visited, a {
-        color: white;
-      }
-      table {
-        width: 20rem;
-        margin-left:auto;
-        margin-right:auto;
-      }
-      td:first-child, th:first-child {
-        text-align:left
-      }
-      td.left, th.left {
-        text-align: left;
-      }
-      td,th {
-        text-align:center;
-        vertical-align: top;
-        padding: 5px;
-        font-size:0.75em;
-      }
-      table, th, td{
-        border-width: 1px;
-        border-style: dotted;
-        border-collapse: collapse;
-      }
-      table, td {
-        border-color: gray;
-      }
-      th {
-        background-color:#606060;
-        border-color: black;
-      }
-      tbody tr:nth-child(even)  {
-        background-color:#000000;
-        }
-      tbody tr:nth-child(odd) {
-        background-color:#202020;
-      }
-      .container {
-        display: flex;
-        gap: 1rem;
-        flex-wrap: wrap;
-        justify-content: space-evenly;
-      }
-      @media screen and (max-width: 800px) { /* if width < 800px */
-        .rotateableHeader th { /* Rotate labels */
-          writing-mode: vertical-rl; /* Rotate Text */
-          transform: rotate(180deg);  /* Mirror content vertically */
-          white-space: nowrap;
-          text-align:left;
-        }
-      }
-    </style>
-  </head>
-  <body>
-    <div class="container">)html");
+<head>
+<meta charSet="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="device information">
+<title>Info</title>
+<style>)html");
+  client->println(CSS_BODY);
+  client->println(CSS_A);
+  client->println(CSS_TABLE);
+  client->println(CSS_BUTTON);
+  client->println(R"html(
+.container {
+display: flex;
+gap: 1rem;
+flex-wrap: wrap;
+justify-content: space-evenly;
+}
+
+@media screen and (max-width: 800px) { /* if width < 800px */
+.rotateableHeader th { /* Rotate labels */
+writing-mode: vertical-rl; /* Rotate Text */
+transform: rotate(180deg);  /* Mirror content vertically */
+white-space: nowrap;
+text-align:left;
+}
+}
+</style>
+</head>
+<body>
+<div class="container">)html");
 
   SIMPLETABLEHEADER("Ger&auml;t:");
   SIMPLETABLELINE("Hostname",HOSTNAME)
@@ -327,15 +317,19 @@ void SendInfoToClient(WiFiClient *client) {
   SIMPLETABLELINE("Arduino ESP32 Release",ARDUINO_ESP32_RELEASE)
   SIMPLETABLELINE("Reset reason CPU0",rtc_get_reset_reason(0))
   SIMPLETABLELINE("Internal temperature",temperatureRead())
+#ifdef ESPNOW_ENABLED
+  SIMPLETABLELINE("ESPNOW","Aktiviert")
+#endif
+  SIMPLETABLELINE("Brownoutdetection", READ_PERI_REG(RTC_CNTL_BROWN_OUT_REG ) & RTC_CNTL_BROWN_OUT_ENA ? "Aktiviert" : "Deaktiviert");
   SIMPLETABLELINE("Compile time",__DATE__ " " __TIME__)
   unsigned int uptime = esp_timer_get_time()/1000/1000/SECS_PER_DAY;
-  if (uptime > getMaxUptimeFromEEPROM()) {
-    setMaxUptimeToEEPROM(uptime);
+  if (uptime > g_uptime.getFromEEPROM()) {
+    g_uptime.setToEEPROM(uptime);
   }
   if (uptime > 0) // Uptime greater one day => Show days
-    snprintf(strData,MAXSTRDATALENGTH+1,"%u days (max. %u days)",uptime,getMaxUptimeFromEEPROM());
+    snprintf(strData,MAXSTRDATALENGTH+1,"%u days (max. %u days)",uptime,g_uptime.getFromEEPROM());
   else // Show secs
-    snprintf(strData,MAXSTRDATALENGTH+1,"%lld seconds (max. %u days)",esp_timer_get_time()/1000/1000,getMaxUptimeFromEEPROM());
+    snprintf(strData,MAXSTRDATALENGTH+1,"%lld seconds (max. %u days)",esp_timer_get_time()/1000/1000,g_uptime.getFromEEPROM());
   SIMPLETABLELINE("Uptime",strData)
 
   if (xSemaphoreTake( g_semaphoreLittleFS, 1000 / portTICK_PERIOD_MS) == pdTRUE) {
@@ -357,20 +351,23 @@ void SendInfoToClient(WiFiClient *client) {
   SIMPLETABLEEND
 
   SIMPLETABLEHEADER("Variablen:");
-  SIMPLETABLELINE("g_ScreenSaverEnabled",g_ScreenSaverEnabled)
-  SIMPLETABLELINE("g_SoundDisabled",g_SoundDisabled)
-  SIMPLETABLELINE("g_PIREnabled",g_PIREnabled)
-  SIMPLETABLELINE("g_wifiEnabled",g_wifiEnabled);
-  SIMPLETABLELINE("g_demoModeEnabled",g_demoModeEnabled)
-  SIMPLETABLELINE("mailAlertFromEEPROM",getMailAlertFromEEPROM())
-  SIMPLETABLELINE("g_pendingBlynkMailAlert",g_pendingBlynkMailAlert);
-  SIMPLETABLELINE("g_BME280ready",g_BME280ready);
-  SIMPLETABLELINE("g_LORAready",g_LORAready);
+  SIMPLETABLELINE("v_switchScreenSaverEnabled",v_switchScreenSaverEnabled)
+  SIMPLETABLELINE("v_switchSoundDisabled",v_switchSoundDisabled)
+  SIMPLETABLELINE("v_switchPIREnabled",v_switchPIREnabled)
+  SIMPLETABLELINE("v_switchWiFiEnabled",v_switchWiFiEnabled)
+  SIMPLETABLELINE("v_WiFiSTAMode",v_WiFiSTAMode);
+  SIMPLETABLELINE("v_WiFiAPMode",v_WiFiAPMode);
+  SIMPLETABLELINE("v_demoModeEnabled",v_demoModeEnabled)
+  SIMPLETABLELINE("v_switchDemoModeEnabled",v_switchDemoModeEnabled)
+  SIMPLETABLELINE("mailAlertFromEEPROM",g_mailAlert.getFromEEPROM())
+  SIMPLETABLELINE("v_pendingBlynkMailAlert",v_pendingBlynkMailAlert)
+  SIMPLETABLELINE("v_BME280ready",v_BME280ready)
+  SIMPLETABLELINE("v_LoRaReady",v_LoRaReady)
   SIMPLETABLEEND
 
-  SIMPLETABLEHEADER("Netzwerk:");
+  SIMPLETABLEHEADER("WiFi:");
   WiFi.macAddress(mac);
-  getWiFiConnectionDataFromEEPROM(strWifiSSID,NULL);
+  g_WiFiSSID.getFromEEPROM(strWifiSSID);
 
   snprintf(strData,MAXSTRDATALENGTH+1,"%02X:%02X:%02X:%02X:%02X:%02X",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
   SIMPLETABLELINE("MAC",strData)
@@ -426,7 +423,8 @@ void SendInfoToClient(WiFiClient *client) {
   SIMPLETABLEHEADER("Zeit:");
   SIMPLETABLELINE("NTP-Server",NTPSERVER)
   SIMPLETABLELINE("Zeitzone",TIMEZONE)
-  ptrTimeinfo = localtime ( &g_firstNTPTime );
+  time_t firstNTPTime = v_firstNTPTime;
+  ptrTimeinfo = localtime ( &firstNTPTime );
   snprintf(strData,MAXSTRDATALENGTH+1,"%02d.%02d.%04d %02d:%02d:%02d",
     ptrTimeinfo->tm_mday,
     ptrTimeinfo->tm_mon + 1,
@@ -435,7 +433,8 @@ void SendInfoToClient(WiFiClient *client) {
     ptrTimeinfo->tm_min,
     ptrTimeinfo->tm_sec);
   SIMPLETABLELINE("Erste NTP-Zeit",strData)
-  ptrTimeinfo = localtime ( &g_lastNTPTime );
+  time_t lastNTPTime = v_lastNTPTime;
+  ptrTimeinfo = localtime ( &lastNTPTime );
   snprintf(strData,MAXSTRDATALENGTH+1,"%02d.%02d.%04d %02d:%02d:%02d",
     ptrTimeinfo->tm_mday,
     ptrTimeinfo->tm_mon + 1,
@@ -461,8 +460,8 @@ void SendInfoToClient(WiFiClient *client) {
   SIMPLETABLELINE("MinStackFreeBytes taskDisplay",uxTaskGetStackHighWaterMark(g_handleTaskDisplay))
   extern TaskHandle_t loopTaskHandle;
   SIMPLETABLELINE("MinStackFreeBytes loop",uxTaskGetStackHighWaterMark(loopTaskHandle))
-  SIMPLETABLELINE("Freie Warteschlangenplätze displayMsgQueue",uxQueueSpacesAvailable(displayMsgQueue))
-  SIMPLETABLELINE("Freie Warteschlangenplätze displayDatQueue",uxQueueSpacesAvailable(displayDatQueue))
+  SIMPLETABLELINE("Freie Warteschlangenplätze g_displayMsgQueue",uxQueueSpacesAvailable(g_displayMsgQueue))
+  SIMPLETABLELINE("Freie Warteschlangenplätze g_displayDatQueue",uxQueueSpacesAvailable(g_displayDatQueue))
   SIMPLETABLEEND
 
   SIMPLETABLEHEADER("Sensor1 \"Treppenhaus\":");
@@ -560,7 +559,8 @@ void SendInfoToClient(WiFiClient *client) {
   SIMPLETABLEEND
 
   SIMPLETABLEHEADER("Ein/Aus-Schaltzeiten:");
-  ptrTimeinfo = localtime ( &(g_last433MhzCafeOn) );
+  time_t last433MhzCafeOn = g_last433MhzCafeOn.getFromEEPROM();
+  ptrTimeinfo = localtime ( &last433MhzCafeOn );
   snprintf(strData,MAXSTRDATALENGTH+1,"%02d.%02d.%04d %02d:%02d:%02d",
     ptrTimeinfo->tm_mday,
     ptrTimeinfo->tm_mon + 1,
@@ -569,7 +569,8 @@ void SendInfoToClient(WiFiClient *client) {
     ptrTimeinfo->tm_min,
     ptrTimeinfo->tm_sec);
   SIMPLETABLELINE("last433MhzCafeOn",strData)
-  ptrTimeinfo = localtime ( &(g_last433MhzCafeOff) );
+  time_t last433MhzCafeOff = g_last433MhzCafeOff.getFromEEPROM();
+  ptrTimeinfo = localtime ( &last433MhzCafeOff );
   snprintf(strData,MAXSTRDATALENGTH+1,"%02d.%02d.%04d %02d:%02d:%02d",
     ptrTimeinfo->tm_mday,
     ptrTimeinfo->tm_mon + 1,
@@ -578,7 +579,8 @@ void SendInfoToClient(WiFiClient *client) {
     ptrTimeinfo->tm_min,
     ptrTimeinfo->tm_sec);
   SIMPLETABLELINE("last433MhzCafeOff",strData)
-  ptrTimeinfo = localtime ( &(g_last433MhzBathOn) );
+  time_t last433MhzBathOn = g_last433MhzBathOn.getFromEEPROM();
+  ptrTimeinfo = localtime ( &last433MhzBathOn );
   snprintf(strData,MAXSTRDATALENGTH+1,"%02d.%02d.%04d %02d:%02d:%02d",
     ptrTimeinfo->tm_mday,
     ptrTimeinfo->tm_mon + 1,
@@ -587,7 +589,8 @@ void SendInfoToClient(WiFiClient *client) {
     ptrTimeinfo->tm_min,
     ptrTimeinfo->tm_sec);
   SIMPLETABLELINE("last433MhzBathOn",strData)
-  ptrTimeinfo = localtime ( &(g_last433MhzBathOff) );
+  time_t last433MhzBathOff = g_last433MhzBathOff.getFromEEPROM();
+  ptrTimeinfo = localtime ( &last433MhzBathOff );
   snprintf(strData,MAXSTRDATALENGTH+1,"%02d.%02d.%04d %02d:%02d:%02d",
     ptrTimeinfo->tm_mday,
     ptrTimeinfo->tm_mon + 1,
@@ -596,7 +599,8 @@ void SendInfoToClient(WiFiClient *client) {
     ptrTimeinfo->tm_min,
     ptrTimeinfo->tm_sec);
   SIMPLETABLELINE("last433MhzBathOff",strData)
-  ptrTimeinfo = localtime ( &(g_last433MhzWifiOn) );
+  time_t last433MhzWiFiOn = g_last433MhzWiFiOn.getFromEEPROM();
+  ptrTimeinfo = localtime ( &last433MhzWiFiOn );
   snprintf(strData,MAXSTRDATALENGTH+1,"%02d.%02d.%04d %02d:%02d:%02d",
     ptrTimeinfo->tm_mday,
     ptrTimeinfo->tm_mon + 1,
@@ -605,7 +609,8 @@ void SendInfoToClient(WiFiClient *client) {
     ptrTimeinfo->tm_min,
     ptrTimeinfo->tm_sec);
   SIMPLETABLELINE("last433MhzWifiOn",strData)
-  ptrTimeinfo = localtime ( &(g_last433MhzWifiOff) );
+  time_t last433MhzWiFiOff = g_last433MhzWiFiOff.getFromEEPROM();
+  ptrTimeinfo = localtime ( &last433MhzWiFiOff );
   snprintf(strData,MAXSTRDATALENGTH+1,"%02d.%02d.%04d %02d:%02d:%02d",
     ptrTimeinfo->tm_mday,
     ptrTimeinfo->tm_mon + 1,
@@ -616,11 +621,18 @@ void SendInfoToClient(WiFiClient *client) {
   SIMPLETABLELINE("last433MhzWifiOff",strData)
   SIMPLETABLEEND
 
+  SIMPLETABLEHEADER("Befehle:");
+  SIMPLETABLELINE("Min/Max-Werte löschen","<form action=\"\" method=\"post\"><button class=\"button\" name=\"command\" value=\"resetminmax\">Min/Max Reset</button></form>")
+  SIMPLETABLELINE("Beepertest","<form action=\"\" method=\"post\"><button class=\"button\" name=\"command\" value=\"beep\">Beep</button></form>")
+  SIMPLETABLELINE("WiFi Accesspoint starten","<form action=\"\" method=\"post\"><button class=\"button\" name=\"command\" value=\"apmode\">Accesspoint</button></form>")
+  SIMPLETABLEEND
+
   client->println("<div class=\"item\"><p>History:</p>");
   client->println("<table class=\"rotateableHeader\"><thead><tr><th>Date</th><th>Time</th><th>Lowbat_&shy;stairs</th><th>T_&shy;stairs</th><th>H_&shy;stairs</th><th>Vcc_&shy;stairs</th><th>T_&shy;room</th><th>H_&shy;room</th><th>P_&shy;room</th><th>Lowbat_&shy;window</th><th>S1_&shy;window</th><th>S2_&shy;window</th><th>T_&shy;window</th><th>H_&shy;window</th><th>Vcc_&shy;window</th></tr></thead><tbody>");
-  if (!dataHistoryBuffer.isEmpty()) {
-    for (int i=0;i < dataHistoryBuffer.countElements();i++) {
-      sensorDataSet = dataHistoryBuffer.getByIndex(i);
+  xSemaphoreTake( g_semaphoreHistoryBuffer, portMAX_DELAY );
+  if (!g_dataHistoryBuffer.isEmpty()) {
+    for (int i=0;i < g_dataHistoryBuffer.countElements();i++) {
+      sensorDataSet = g_dataHistoryBuffer.getByIndex(i);
       ptrTimeinfo = localtime ( &(sensorDataSet.time) );
       snprintf(strData,MAXSTRDATALENGTH+1,"<tr><td>%02d.%02d.%04d</td><td>%02d:%02d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>",
         ptrTimeinfo->tm_mday,
@@ -645,7 +657,9 @@ void SendInfoToClient(WiFiClient *client) {
       client->println(strData);
     }
   }
-  client->println("</tbody></table><p align=\"right\">&copy; 2023-2025 codingABI</p></div></div></body></html>");
+  xSemaphoreGive( g_semaphoreHistoryBuffer );
+
+  client->println("</tbody></table><p align=\"right\">&copy; 2023-2027 codingABI</p></div></div></body></html>");
 }
 
 // Send existing data CSV files names as json file
@@ -711,98 +725,66 @@ void SendConfigPageToClient(WiFiClient *client) {
   client->println();
   client->println(R"html(<!DOCTYPE html>
 <html lang="de">
-  <head>
-    <meta charSet="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="WiFi configuration">
-    <title>Config</title>
-    <style>
-      body {
-        background-color:#202020;
-        color:white;
-        margin:0;
-        padding:0;)html");
-  client->print(BACKGROUNDPATTERN);
-  client->println(", radial-gradient(circle,#000000 0%,#555555 100%);");
-  client->println(R"html(        background-blend-mode: darken;
-        background-repeat: repeat, no-repeat;
-        font-family:'Helvetica Neue', 'Helvetica', 'Arial', sans-serif;
-      }
-      .button {
-        background-color: black;
-        color: white;
-        border: 2px solid gray;
-        border-radius: 12px;
-        color: white;
-        padding: 15px 32px;
-        text-align: center;
-        text-decoration: none;
-        display: inline-block;
-        font-size: 16px;
-        width: 100%;
-        transition-duration: 0.4s;
-      }
-      .button:hover,.button:focus {
-        background-color: white;
-        color: black;
-      }
-      input[type=text],input[type=password] {
-        width: 100%;
-        padding: 12px 20px;
-        margin: 8px 0;
-        box-sizing: border-box;
-        border-radius: 6px;
-        background-color: black;
-        color: white;
-      }
-      input[type=text]:focus, input[type=password]:focus {
-        background-color: white;
-        color: black;
-      }
-      .container {
-        display: grid;
-        grid-template-columns: min-content 1fr;
-        justify-content:center;
-        align-content: center;
-        height: 100vh;
-        gap: 4px;
-        width:20rem;
-        margin-left:auto;
-        margin-right:auto;
-      }
-      .item2cols {
-        grid-column: span 2;
-      }
-      .item1cols, .item2cols {
-        margin-top: auto;
-        margin-bottom: auto;
-      }
-    </style>
-  </head>
-  <body>
-    <form method=post autocomplete="off" class="container">
-    <div class="item2cols"><h1>&Auml;ndern des WLAN-Zugangs</h1></div>
-    <div class="item1cols"><p>MAC</p></div>
-    <div class="item1cols"><p>)html");
-  WiFi.macAddress(mac);
+<head>
+<meta charSet="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="WiFi configuration">
+<title>Config</title>
+<style>)html");
+  client->println(CSS_BODY);
+  client->println(CSS_INPUT);
+  client->println(CSS_BUTTON);
+  client->println(R"html(
+.button {
+padding: 15px 32px;
+}
+
+.container {
+display: grid;
+grid-template-columns: min-content 1fr;
+justify-content:center;
+align-content: center;
+height: 100vh;
+gap: 4px;
+width:20rem;
+margin-left:auto;
+margin-right:auto;
+}
+
+.item2cols {
+grid-column: span 2;
+}
+
+.item1cols, .item2cols {
+margin-top: auto;
+margin-bottom: auto;
+}
+</style>
+</head>
+<body>
+<form method=post autocomplete="off" class="container">
+<div class="item2cols"><h1>&Auml;ndern des WLAN-Zugangs</h1></div>
+<div class="item1cols"><p>MAC</p></div>
+<div class="item1cols"><p>)html");
+  Network.macAddress(mac);
   snprintf(strData,MAXSTRDATALENGTH+1,"%02X:%02X:%02X:%02X:%02X:%02X",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
   client->print(strData);
   client->print(R"html(</p></div>
-    <div class="item1cols"><label for="a">SSID</label></div>
-    <div class="item1cols"><input id="a" title="SSID/WiFi-Name" type="text" name="a" value=")html");
-  getWiFiConnectionDataFromEEPROM(strWifiSSID,NULL);
+<div class="item1cols"><label for="a">SSID</label></div>
+<div class="item1cols"><input id="a" title="SSID/WiFi-Name" type="text" name="a" value=")html");
+  g_WiFiSSID.getFromEEPROM(strWifiSSID);
   client->print(strWifiSSID);
   client->print(R"html(" maxlength=)html");
   client->print(MAXSSIDLENGTH);
   client->print(R"html( autofocus></div>
-    <div class="item1cols"><label for="b">Kennwort</label></div>
-    <div class="item1cols"><input title="Kennwort/Preshared Key" type="password" name="b" maxlength=)html");
+<div class="item1cols"><label for="b">Kennwort</label></div>
+<div class="item1cols"><input title="Kennwort/Preshared Key" type="password" name="b" maxlength=)html");
   client->print(MAXPASSWORDLENGTH);
   client->println(R"html(></div>
-    <div class="item2cols"><input type="submit" class="button" value="Anwenden"></div>
-    <div class="item2cols"><p align="right">&copy; 2023-2025 codingABI </p></div>
-    </form>
-  </body>
+<div class="item2cols"><input type="submit" class="button" value="Anwenden"></div>
+<div class="item2cols"><p align="right">&copy; 2023-2027 codingABI </p></div>
+</form>
+</body>
 </html>)html");
 }
 
@@ -816,78 +798,52 @@ void SendConfigChangeToClient(WiFiClient *client,char strWifiSSID[],char strWifi
   client->println();
   client->println(R"html(<!DOCTYPE html>
 <html lang="de">
-  <head>
-    <meta charSet="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Response to configuration change">
-    <title>Config</title>
-    <style>
-      body {
-        background-color:#202020;
-        color:white;
-        margin:0;
-        padding:0;)html");
-  // background-image inline because esp reboots soon and does not process additional requests
-  client->print(BACKGROUNDPATTERN);
-  client->println(", radial-gradient(circle,#000000 0%,#555555 100%);");
-  client->println(R"html(        background-blend-mode: darken;
-        background-repeat: repeat, no-repeat;
-        font-family:'Helvetica Neue', 'Helvetica', 'Arial', sans-serif;
-      }
-      .button {
-        background-color: black;
-        color: white;
-        border: 2px solid gray;
-        border-radius: 12px;
-        color: white;
-        padding: 15px 32px;
-        text-align: center;
-        text-decoration: none;
-        display: inline-block;
-        font-size: 16px;
-        transition-duration: 0.4s;
-        width: 100%;
-      }
-      .button:hover {
-        background-color: white;
-        color: black;
-      }
-      .container {
-        display: grid;
-        grid-template-columns: 1fr;
-        justify-content:center;
-        align-content: center;
-        height: 100vh;
-        gap: 4px;
-        width:20rem;
-        margin-left:auto;
-        margin-right:auto;
-      }
-    </style>
-  </head>
-  <body>
-    <div class="container">)html");
+<head>
+<meta charSet="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Response to configuration change">
+<title>Config</title>
+<style>)html");
+  client->println(CSS_BODY);
+  client->println(CSS_BUTTON);
+  client->println(R"html(
+.button {
+padding: 15px 32px;
+}
+
+.container {
+display: grid;
+grid-template-columns: 1fr;
+justify-content:center;
+align-content: center;
+height: 100vh;
+gap: 4px;
+width:20rem;
+margin-left:auto;
+margin-right:auto;
+}
+</style>
+</head>
+<body>
+<div class="container">)html");
   if (strlen(strWifiSSID) > 0) {
-    client->println(R"html(      <div class="item"><h1>&Auml;nderung wurde angenommen</h1></div>
-      <div class="item"><p>Das Ger&auml;t wird in wenigen Sekunden mit den &Auml;nderungen neu gestartet...</p><p>Dieses Fenster kann nun geschlossen werden.</p></div>
-      <div class="item"><p align="right">&copy; 2023-2025 codingABI</p></div>
-    </div>
-  </body>
+    client->println(R"html(<div class="item"><h1>&Auml;nderung wurde angenommen</h1></div>
+<div class="item"><p>Das Ger&auml;t wird in wenigen Sekunden mit der &Auml;nderung neu gestartet...</p><p>Dieses Fenster kann nun geschlossen werden.</p></div>
+<div class="item"><p align="right">&copy; 2023-2027 codingABI</p></div>
+</div>
+</body>
 </html>)html");
     client->stop();
-    setWiFiConnectionDataToEEPROM(strWifiSSID,strWifiPassword);
-    portMUX_TYPE mutex = portMUX_INITIALIZER_UNLOCKED;
-    portENTER_CRITICAL(&mutex); // Prevents task switches while waiting
-    delay(1000);
-    portEXIT_CRITICAL(&mutex);
+    g_WiFiSSID.setToEEPROM(strWifiSSID);
+    g_WiFiPassword.setToEEPROM(strWifiPassword);
     reset();
   } else { // Empty SSID
-    client->println(R"html(      <div class="item"><h1>Die &Auml;nderungen sind ung&uuml;ltig und werden nicht gespeichert</h1></div>
-      <div class="item"><p>Eine leere SSID ist nicht erlaubt.</p></div>
-      <div class="item"><form><input type="button" class="button" value="Zur&uuml;ck" onclick="history.back()"></form></div>
-      <div class="item"><p align="right">&copy; 2023-2025 codingABI</p></div>
-    </div>
-  </body>
+    client->println(R"html(<div class="item"><h1>Die &Auml;nderungen sind ung&uuml;ltig und werden nicht gespeichert</h1></div>
+<div class="item"><p>Eine leere SSID ist nicht erlaubt.</p></div>
+<div class="item"><form><input type="button" class="button" value="Zur&uuml;ck" onclick="history.back()"></form></div>
+<div class="item"><p align="right">&copy; 2023-2027 codingABI</p></div>
+</div>
+</body>
 </html>)html");
   }
 }

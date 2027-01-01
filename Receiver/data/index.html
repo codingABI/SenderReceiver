@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name='viewport' content='width=device-width,initial-scale=1.0' />
-  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="description" content="Sensor data view">
   <meta name="author" content="codingABI">
 
@@ -12,7 +12,6 @@
   <script src="https://cdn.jsdelivr.net/npm/luxon"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-luxon"></script>
-  <script src="https://chartjs-plugin-crosshair.netlify.app/chartjs-plugin-crosshair.js"></script>
   <style>
     .smallChart { /* Small chart */
       background-color: #202020;
@@ -47,37 +46,16 @@
       border-collapse: collapse;
       margin: 5px 5px;
     }
-    a.activeA:link, a.activeA:visited, a.inactiveA:link, a.inactiveA:visited {
-      padding: 4px 10px;
-      text-align: center;
-      text-decoration: none;
-      margin: auto;
-      line-height: 2em;
-    }
-    a.activeA:link, a.activeA:visited {
-      background-color: #606060;
-      color: white;
-    }
-    a.activeA:hover, a.activeA:active {
-      background-color: red;
-    }
-    a.inactiveA:link, a.inactiveA:visited {
-      background-color: black;
-      color: grey;
-    }
-    a.inactiveA:hover, a.inactiveA:active {
-      background-color: black;
-    }
-    body {
-      background-color:#202020; 
-      margin:0;
-      padding:0; 
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='24'%3E%3Cpath stroke='none' fill='%23252525' d='M23,4l-8 -4l-8 4l16 8l16 -8l-8 -4z M7,12 l-8 4v8l16 -8z M39,12 l8 4l2 -1v8l-2 1-16 -8z'/%3E%3Cpath stroke='none' fill='%23171717' d='M15,0l8 4v-5h-8zM23,12v13h-6l-2 -1v-8l-8 -4v-8zM31 0l8 4v8l8 4l2 -1v-18h-18zM31 16v8l2 1h14v-1z'/%3E%3Cpath stroke='%23000000' stroke-width='1' stroke-linecap='round' stroke-linejoin='round' fill='none' d='M23,-1v5l-8 -4v-1m0 1l-8 4l16 8l16 -8l-8 -4v-1m0 1l-8 4m-16 0v8l8 4v8m-2 1l2 -1l2 1m-2 -9l-16 8v1m0 -1l-2 -1m2 -7v-16l-2 -1m2 1l2 -1m-4 16l2 1l8 -4m16 0v13m6 0l2 -1l2 1m-2 -1v-8l8 -4v-8m10 19l-2 1v1m0 -1l-16 -8m8 -4l8 4l2 -1l-2 1v-16l-2 -1m2 1l2 -1'/%3E%3C/svg%3E") , linear-gradient(to bottom,#000000 0%,#202020 90%,#ffffff);
-      background-blend-mode: darken;
-      background-repeat: repeat, no-repeat;
-      color:white;
-      font-family:'Helvetica Neue', 'Helvetica', 'Arial', sans-serif;
-    }
+      body {
+        background-color:#202020;
+        color:white;
+        margin:0;
+        padding:0;
+        font-family:'Helvetica Neue', 'Helvetica', 'Arial', sans-serif;
+        background-blend-mode: darken;
+        background-repeat: repeat, no-repeat;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='24'%3E%3Cpath stroke='none' fill='%23252525' d='M23,4l-8 -4l-8 4l16 8l16 -8l-8 -4z M7,12 l-8 4v8l16 -8z M39,12 l8 4l2 -1v8l-2 1-16 -8z'/%3E%3Cpath stroke='none' fill='%23171717' d='M15,0l8 4v-5h-8zM23,12v13h-6l-2 -1v-8l-8 -4v-8zM31 0l8 4v8l8 4l2 -1v-18h-18zM31 16v8l2 1h14v-1z'/%3E%3Cpath stroke='%23000000' stroke-width='1' stroke-linecap='round' stroke-linejoin='round' fill='none' d='M23,-1v5l-8 -4v-1m0 1l-8 4l16 8l16 -8l-8 -4v-1m0 1l-8 4m-16 0v8l8 4v8m-2 1l2 -1l2 1m-2 -9l-16 8v1m0 -1l-2 -1m2 -7v-16l-2 -1m2 1l2 -1m-4 16l2 1l8 -4m16 0v13m6 0l2 -1l2 1m-2 -1v-8l8 -4v-8m10 19l-2 1v1m0 -1l-16 -8m8 -4l8 4l2 -1l-2 1v-16l-2 -1m2 1l2 -1'/%3E%3C/svg%3E") , linear-gradient(to bottom,#000000 0%,#202020 90%,#ffffff);
+      }
     header {
       margin: 5px;
     }
@@ -85,7 +63,7 @@
       vertical-align: middle;
       text-align: center;
       padding: 5px;
-      font-size:0.75em; 
+      font-size:0.75em;
     }
     table, th, td{
       border-width: 1px;
@@ -95,33 +73,83 @@
     table, td {
       border-color: gray;
     }
+    table {
+      width: 100%;
+      border: 0;
+    }
     th {
       background-color:#606060;
       border-color: black;
     }
     tbody tr:nth-child(even) {
       background-color:#000000;
-      }
+    }
     tbody tr:nth-child(odd) {
       background-color:#202020;
+    }
+    table.buttons tbody tr:nth-child(even),
+    table.buttons tbody tr:nth-child(odd) {
+      background-color: transparent;
+    }
+    table.buttons th {
+      background-color: transparent;
+      border: 0px;
+    }
+    table.buttons td:first-child,
+    table.buttons th:first-child {
+        text-align: left;
+    }
+    table.buttons td:last-child,
+    table.buttons th:last-child {
+        text-align: right;
+        font-size: 16px;
     }
     p {
       margin: 5px 5px;
     }
+    .button {
+      vertical-align: middle;
+      background-color: black;
+      color: white;
+      border: 2px solid gray;
+      border-radius: 12px;
+      padding: 5px 32px;
+      text-align: center;
+      text-decoration: none;
+      display: inline-block;
+      font-size: 16px;
+      transition-duration: 0.4s;
+    }
+    .button:hover {
+      background-color: #606060;
+      color: white;
+    }
+    .button:focus-visible {
+      border: 2px solid #ffffff;
+    }
+    .button:active {
+      background-color: white;
+      color: black;
+      transform: scale(0.9);
+      transition-duration: 0;
+    }
   </style>
 </head>
-
 <body>
   <header>
-    <nav>
-      <a href="javascript:void(0)" id="linkPrevious" onclick="javascript:makePreviousChart()" class="activeA">&#9668;</a>
-      <a href="javascript:void(0)" id="linkNext" onclick="javascript:makeNextChart()" class="activeA">&#9658;</a>
-
-      <a href="info.html" class="activeA">&#128161;Info</a>
-      <a href="javascript:void(0)" id="linkDownload" class="activeA">&#128229;Download</a>
-
-      <span id="labelDateRange"></span>
-    </nav>
+      <table class="buttons">
+        <tr>
+          <th>
+            <a href="javascript:void(0)" id="linkPrevious" onclick="javascript:makePreviousChart()" class="button">&#9668;</a>
+            <a href="javascript:void(0)" id="linkNext" onclick="javascript:makeNextChart()" class="button">&#9658;</a>
+            <a href="info.html" class="button">&#128161;Info</a>
+            <a href="javascript:void(0)" id="linkDownload" class="button">&#128229;Download</a>
+          </th>
+          <th>
+            <span id="labelDateRange"></span>
+          </th>
+        </tr>
+      </table>
   </header>
   <main>
     <p>Zeitlicher Verlauf:</p>
@@ -131,7 +159,7 @@
     <p>H&auml;ufigkeitsverteilung Treppenhaus:</p>
     <div id="distributionHumidityStairsChartDiv" class="smallChart">
       <canvas id="ctxdistributionHumidityStairs"></canvas>
-    </div>  
+    </div>
     <div id="distributionTemperatureStairsChartDiv" class="smallChart">
       <canvas id="ctxdistributionTemperatureStairs"></canvas>
     </div>
@@ -151,7 +179,7 @@
     </div>
   </main>
   <footer>
-    <p align="right">&copy; 2023-2025 codingABI</p>
+    <p align="right">&copy; 2023-2027 codingABI</p>
   </footer>
 <script>
 
@@ -205,22 +233,24 @@ function makeChart(sensors) {
   // Process data sets by columns
   var temperatureData1 = sensors.map(function(dataset) {
     if (dataset.T_stairs != "") {
-      var currentIntValue = parseInt(dataset.T_stairs);
-      if (!isNaN(currentIntValue)) {
-        temperatureStairsSum+=currentIntValue;
+      var currentFloatValue = parseFloat(dataset.T_stairs.replace(',', '.'));
+      if (!isNaN(currentFloatValue)) {
+        temperatureStairsSum+=currentFloatValue;
         temperatureStairsCnt++;
-        if (dataset.T_stairs in distributionTemperatureStairs) {
-          distributionTemperatureStairs[dataset.T_stairs]++;
+        var intValue = Math.round(currentFloatValue);
+        if (intValue in distributionTemperatureStairs) {
+          distributionTemperatureStairs[intValue]++;
         } else {
-          distributionTemperatureStairs[dataset.T_stairs] = 1;
+          distributionTemperatureStairs[intValue] = 1;
         }
-        if (dataset.T_stairs < temperatureStairsMin) temperatureStairsMin = dataset.T_stairs;
-        if (dataset.T_stairs > temperatureStairsMax) temperatureStairsMax = dataset.T_stairs;
+        if (currentFloatValue < temperatureStairsMin) temperatureStairsMin = dataset.T_stairs;
+        if (currentFloatValue > temperatureStairsMax) temperatureStairsMax = dataset.T_stairs;
+        return currentFloatValue;
       }
-      return dataset.T_stairs
-    } 
+      return dataset.T_stairs;
+    }
   });
-  var humidityData1 = sensors.map(function(dataset) { 
+  var humidityData1 = sensors.map(function(dataset) {
     if (dataset.H_stairs != "") {
       var currentIntValue = parseInt(dataset.H_stairs);
       if (!isNaN(currentIntValue)) {
@@ -239,14 +269,15 @@ function makeChart(sensors) {
   });
   var temperatureData2 = sensors.map(function(dataset) {
     if (dataset.T_room != "") {
-      var currentIntValue = parseInt(dataset.T_room);
-      if (!isNaN(currentIntValue)) {
-        temperatureRoomSum+=currentIntValue;
+      var currentFloatValue = parseFloat(dataset.T_room.replace(',', '.'));
+      if (!isNaN(currentFloatValue)) {
+        temperatureRoomSum+=currentFloatValue;
         temperatureRoomCnt++;
-        if (currentIntValue < temperatureRoomMin) temperatureRoomMin = currentIntValue;
-        if (currentIntValue > temperatureRoomMax) temperatureRoomMax = currentIntValue;
+        if (currentFloatValue < temperatureRoomMin) temperatureRoomMin = currentFloatValue;
+        if (currentFloatValue > temperatureRoomMax) temperatureRoomMax = currentFloatValue;
+        return currentFloatValue;
       }
-      return dataset.T_room
+      return dataset.T_room;
     }
   });
   var humidityData2 = sensors.map(function(dataset) {
@@ -263,17 +294,18 @@ function makeChart(sensors) {
   });
   var temperatureData3 = sensors.map(function(dataset) {
     if (dataset.T_window != "") {
-      var currentIntValue = parseInt(dataset.T_window);
-      if (!isNaN(currentIntValue)) {
-        temperatureWindowSum+=currentIntValue;
+      var currentFloatValue = parseInt(dataset.T_window.replace(',', '.'));
+      if (!isNaN(currentFloatValue)) {
+        temperatureWindowSum+=currentFloatValue;
         temperatureWindowCnt++;
-        if (currentIntValue < temperatureWindowMin) temperatureWindowMin = currentIntValue;
-        if (currentIntValue > temperatureWindowMax) temperatureWindowMax = currentIntValue;
+        if (currentFloatValue < temperatureWindowMin) temperatureWindowMin = currentFloatValue;
+        if (currentFloatValue > temperatureWindowMax) temperatureWindowMax = currentFloatValue;
+        return currentFloatValue;
       }
-      return dataset.T_window
+      return dataset.T_window;
     }
   });
-  var humidityData3 = sensors.map(function(dataset) { 
+  var humidityData3 = sensors.map(function(dataset) {
     if (dataset.H_window != "") {
       var currentIntValue = parseInt(dataset.H_window);
       if (!isNaN(currentIntValue)) {
@@ -295,17 +327,17 @@ function makeChart(sensors) {
         if (currentIntValue > pressureMax) pressureMax = currentIntValue;
       }
       return dataset.P_room
-    } 
+    }
   });
   var switchData1 = sensors.map(function(dataset) {
     if (dataset.S1_window != "") {
       return dataset.S1_window
-    } 
+    }
   });
   var switchData2 = sensors.map(function(dataset) {
     if (dataset.S2_window != "") {
       return dataset.S2_window
-    } 
+    }
   });
   if (mainChart != null) { // Does main chart already exists?
     // Yes, main chart exists => Update data
@@ -318,7 +350,7 @@ function makeChart(sensors) {
     mainChart.data.datasets[6].data = pressureData;
     mainChart.data.datasets[7].data = switchData2;
     mainChart.data.datasets[8].data = switchData1;
-  
+
     mainChart.data.labels = sensorLabels;
     mainChart.update();
     distributionHumidityStairsChart.data.datasets[0].data = Object.keys(distributionHumidityStairs).map(function (key) { return Math.round(1000*distributionHumidityStairs[key]/humidityStairsCnt)/10; });
@@ -342,17 +374,6 @@ function makeChart(sensors) {
           intersect: false,
         },
         plugins: {
-          crosshair: {
-            zoom: {
-              enabled: false,
-            },
-            snap: {
-              enabled: true
-            },
-            sync: {
-              enabled: false
-            }
-          },
           legend: {
             labels: { color: 'white' },
           },
@@ -390,6 +411,10 @@ function makeChart(sensors) {
               }
             }
           },
+          hoverIndicator: {
+            lineColor: 'rgba(255, 255, 255, 0.9)',
+            pointColor: 'black'
+          }
         },
         scales: {
           x: {
@@ -437,7 +462,7 @@ function makeChart(sensors) {
             grid: {
               gridLines: {
                 display:false
-              }   
+              }
             },
             ticks: {
               callback: function(value, index, values) { // This callback prevents the 1000-separator "."
@@ -455,7 +480,7 @@ function makeChart(sensors) {
             grid: {
               gridLines: {
                 display:false
-              }   
+              }
             },
             ticks: {
               count: 2,
@@ -510,7 +535,7 @@ function makeChart(sensors) {
             label: "Temperatur \u03D1 Treppe",
             borderColor: 'red',
             data: temperatureData1,
-            borderWidth: 2, 
+            borderWidth: 2,
             pointRadius: 0,
             pointHoverRadius: 4,
             hoverBorderWidth: 2,
@@ -519,7 +544,7 @@ function makeChart(sensors) {
           {
             label: 'Temperatur \u03D1 Wohnung',
             borderColor: 'red',
-            data: temperatureData2, 
+            data: temperatureData2,
             pointRadius: 0,
             pointHoverRadius: 4,
             pointStyle: 'triangle',
@@ -531,7 +556,7 @@ function makeChart(sensors) {
           {
             label: 'Temperatur \u03D1 Fenster',
             borderColor: 'red',
-            data: temperatureData3, 
+            data: temperatureData3,
             pointRadius: 0,
             pointHoverRadius: 4,
             pointStyle: 'rect',
@@ -545,7 +570,7 @@ function makeChart(sensors) {
             label: 'Rel. Luftdruck (NN) \u03C1',
             borderColor: 'green',
             data: pressureData,
-            borderWidth: 1, 
+            borderWidth: 1,
             pointRadius: 0,
             pointStyle: 'crossRot',
             pointHoverRadius: 4,
@@ -559,7 +584,7 @@ function makeChart(sensors) {
             stepped: true,
             borderColor: 'yellow',
             data: switchData2,
-            borderWidth: 2, 
+            borderWidth: 2,
             pointRadius: 0,
             fill: true,
             backgroundColor: 'rgba(255, 255, 0, 0.2)',
@@ -567,14 +592,15 @@ function makeChart(sensors) {
             pointHoverRadius: 4,
             hoverBorderWidth: 2,
             yAxisID: 'y4',
-            spanGaps: true
+            spanGaps: true,
+            hidden: true
           },
           {
             label: 'Kipp-Sensor',
             stepped: true,
             borderColor: 'orange',
             data: switchData1,
-            borderWidth: 1, 
+            borderWidth: 1,
             pointRadius: 0,
             fill: true,
             backgroundColor: 'rgba(255, 165, 0, 0.2)',
@@ -582,11 +608,13 @@ function makeChart(sensors) {
             pointHoverRadius: 4,
             hoverBorderWidth: 2,
             yAxisID: 'y4',
-            spanGaps: true
+            spanGaps: true,
+            hidden: true
           },
         ]
       }
     });
+
     // Small chart for humidity distribution
     distributionHumidityStairsChart = new Chart(ctxdistributionHumidityStairs, {
       type: 'line',
@@ -599,22 +627,11 @@ function makeChart(sensors) {
           intersect: false,
         },
         plugins: {
-          crosshair: {
-            zoom: {
-              enabled: false,
-            },
-            snap: {
-              enabled: true
-            },
-            sync: {
-              enabled: false
-            }
-          },
           legend: {
             display: false
           },
           tooltip: {
-            displayColors: false, 
+            displayColors: false,
             backgroundColor : '#606060',
             usePointStyle : true,
             multiKeyBackground : '#606060',
@@ -629,6 +646,10 @@ function makeChart(sensors) {
               }
             }
           },
+          hoverIndicator: {
+            lineColor: 'rgba(255, 255, 255, 0.9)',
+            pointColor: 'LightSkyBlue'
+          }
         },
         scales: {
           x: {
@@ -638,7 +659,7 @@ function makeChart(sensors) {
               borderDash: [2,1],
             },
             ticks: {
-              callback: function(value) { 
+              callback: function(value) {
                 return this.getLabelForValue(value) + "%";
               },
               color: 'white',
@@ -654,7 +675,7 @@ function makeChart(sensors) {
               color: 'LightSkyBlue'
             },
             ticks: {
-              callback: function(value) { 
+              callback: function(value) {
                 return value + "%"
               },
               color: 'LightSkyBlue',
@@ -707,7 +728,7 @@ function makeChart(sensors) {
             display: false
           },
           tooltip: {
-            displayColors: false, 
+            displayColors: false,
             backgroundColor : '#606060',
             usePointStyle : true,
             multiKeyBackground : '#606060',
@@ -722,6 +743,11 @@ function makeChart(sensors) {
               }
             }
           },
+          hoverIndicator: {
+            lineColor: 'rgba(255, 255, 255, 0.9)',
+            pointColor: 'red'
+          }
+
         },
         scales: {
           x: {
@@ -731,7 +757,7 @@ function makeChart(sensors) {
               borderDash: [2,1],
             },
             ticks: {
-              callback: function(value) { 
+              callback: function(value) {
                 return this.getLabelForValue(value) + "°C"
               },
               color: 'white',
@@ -747,7 +773,7 @@ function makeChart(sensors) {
               color: 'red'
             },
             ticks: {
-              callback: function(value) { 
+              callback: function(value) {
                 return value + "%"
               },
               color: 'red',
@@ -774,6 +800,46 @@ function makeChart(sensors) {
     });
   }
 }
+
+const hoverIndicator = {
+  id: 'hoverIndicator',
+  afterDraw(chart, args, opts) {
+    const tooltip = chart.tooltip;
+    if (!tooltip?._active?.length) return;
+
+    const ctx = chart.ctx;
+    const active = tooltip._active[0];
+    const x = active.element.x;
+    const y = active.element.y;
+
+    const top = chart.chartArea.top;
+    const bottom = chart.chartArea.bottom;
+
+    // Vertikale Linie
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, bottom);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = opts.lineColor || 'rgba(255,255,255,0.5)';
+    ctx.stroke();
+    ctx.restore();
+
+    // Punktmarker
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, 2 * Math.PI);
+    ctx.fillStyle = opts.pointColor || 'red';
+    ctx.fill();
+    ctx.strokeStyle = 'white';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+
+Chart.register(hoverIndicator);
+
 
 // Function to create  a leading zero (used for month)
 Number.prototype.pad = function(size) {
@@ -903,14 +969,14 @@ function makeNextChart() {
   if (chartNumber>=dataFiles.length) disableNextButton();
   enablePreviousButton();
   resetStats();
-  if (chartNumber >= dataFiles.length) { // Make summary view with 12 months, if displayed month would be the beyond the current month 
+  if (chartNumber >= dataFiles.length) { // Make summary view with 12 months, if displayed month would be the beyond the current month
     updateLabelDateRange();
     document.getElementById("linkDownload").href="javascript:downloadAllFiles()"; // Set download function for all csv files
     Promise.all(dataFiles.map(url => d3.dsv(";",url))).then(function(allData) { makeChart(d3.merge(allData))},error => { alert(error);makeChart([])}).then(showStats,showStats); // Load all months to chart
   } else {
     // Load next month
-    d3.dsv(';',dataFiles[chartNumber]).then(makeChart,error => { alert(dataFiles[chartNumber] + " " + error);makeChart([])}).then(showStats,showStats); // Load month to charts 
-    document.getElementById("linkDownload").href=dataFiles[chartNumber]; // Set download link for csv 
+    d3.dsv(';',dataFiles[chartNumber]).then(makeChart,error => { alert(dataFiles[chartNumber] + " " + error);makeChart([])}).then(showStats,showStats); // Load month to charts
+    document.getElementById("linkDownload").href=dataFiles[chartNumber]; // Set download link for csv
     updateLabelDateRange();
   }
 }
@@ -922,24 +988,24 @@ function downloadAllFiles() {
   }
 }
 
-// Enable "next" button 
+// Enable "next" button
 function enableNextButton() {
-  document.getElementById("linkNext").className="activeA";
+  document.getElementById("linkNext").className="button";
 }
 
 // Disable "next" button
 function disableNextButton() {
-  document.getElementById("linkNext").className="inactiveA"; 
+  document.getElementById("linkNext").className="button inactive";
 }
 
-// Enable "previous" button 
+// Enable "previous" button
 function enablePreviousButton() {
-  document.getElementById("linkPrevious").className="activeA";
+  document.getElementById("linkPrevious").className="button";
 }
 
-// Disable "previous" button 
+// Disable "previous" button
 function disablePreviousButton() {
-  document.getElementById("linkPrevious").className="inactiveA"; 
+  document.getElementById("linkPrevious").className="button inactive";
 }
 
 // Get year from csv filename
@@ -962,7 +1028,7 @@ function getMonthFromFilename(fileName) {
   return fileName; // Unknown
 }
 
-// Update label for displayed time range 
+// Update label for displayed time range
 function updateLabelDateRange() {
   if (chartNumber < dataFiles.length) {
     // Set label in top row to displayed month
@@ -993,7 +1059,7 @@ fetch('./files.json') // Get files with csv file names
         disableNextButton();
       }
       chartNumber = dataFiles.length-1;
-      if (chartNumber > -1) { 
+      if (chartNumber > -1) {
         d3.dsv(';',dataFiles[chartNumber]).then(makeChart).then(showStats); // Load month to charts
         document.getElementById("linkDownload").href=dataFiles[chartNumber]; // Set download link for csv file
         updateLabelDateRange();

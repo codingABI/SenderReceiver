@@ -1,22 +1,22 @@
 /* ----------- Sensor data definitions ----------
    License: 2-Clause BSD License
-   Copyright (c) 2023-2025 codingABI
+   Copyright (c) 2023-2027 codingABI
 */
 
 // Invalid sensor values (to distinguish valid values)
-#define NOVALIDTEMPERATUREDATA 255
+#define NOVALIDTEMPERATUREDATA 2550
 #define NOVALIDHUMIDITYDATA 255
 #define NOVALIDPRESSUREDATA 2000
 #define NOVALIDSWITCHDATA 255
 #define NOVALIDLOWBATTERY 255
 #define NOVALIDVCCDATA 255
-#define NOVALIDRUNTIME 1023
+#define NOVALIDRUNTIME 32767
 #define NOVALIDPCI 255
 
 // Size of ringbuffer
 #define sensorDataBufferSize 24
 
-// Structur for a sensor data set
+// Structure for a sensor data set
 typedef struct {
   time_t time;
   time_t sensor1LastDataTime = 0;
@@ -68,7 +68,7 @@ class SensorDataBuffer {
         assert(i < sensorDataBufferSize);
         // UTC Zeit
         ptrTimeinfo = gmtime ( &(DataBuffer[i].time) );
-        snprintf(strData, MAXSTRLEN + 1, "UTC %02d %02d.%02d.%04d;%02d:%02d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d", i,
+        snprintf(strData, MAXSTRLEN + 1, "UTC %02d %02d.%02d.%04d;%02d:%02d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d", i,
                  ptrTimeinfo->tm_mday,
                  ptrTimeinfo->tm_mon + 1,
                  ptrTimeinfo->tm_year + 1900,

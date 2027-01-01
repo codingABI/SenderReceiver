@@ -4,7 +4,7 @@
  * - Send a message, when my washing machine is finished (when no shaking is detected for a longer period at my over 20 year old Gorenje WA1141 machine)
  *
  * License: 2-Clause BSD License
- * Copyright (c) 2024 codingABI
+ * Copyright (c) 2023-2027 codingABI
  * For details see: License.txt
  *
  * created by codingABI https://github.com/codingABI/SenderReceiver/#sender-6-433-mhz-lora
@@ -58,6 +58,8 @@
  * 20231102, Use spare pin 27 to detect switched off battery
  * 20241013, Update arduino-esp32 from 2.0.16 to 3.0.5 (IDF 5.1.4) => Changes needed for WDT and ledc
  * 20241013, Replace NewEncoder-Library with KY040
+ * 20251024, Fix bug: First rotary encoder selection in info section or changing values were wrong 
+ * 20261114, Add parity to signal
  */
 
 #include <KY040.h>
@@ -80,13 +82,14 @@
  * 3 bit: ID
  * 1 bit: Low battery
  * 6 bit: Vcc (0-63)
- * 9 bit: unused
+ * 8 bit: unused
  * 8 bit: type of message (0=STARTMESSAGE, 1=ENDMESSAGE, 2=TESTMESSAGE)
+ * 1 bit: Odd parity
  */
 
 // Set display language to DE or EN
-//#define DISPLAYLANGUAGE_DE
-#define DISPLAYLANGUAGE_EN
+#define DISPLAYLANGUAGE_DE
+//#define DISPLAYLANGUAGE_EN
 #include "displayLanguage.h"
 
 #define EEPROM_SIGNATURE 18 // First byte at startaddress in EEPROM
@@ -243,6 +246,16 @@ void ISR_rotaryEncoder() {
       v_rotaryValue--;
       break;
   }
+}
+
+// Get odd parity bit for an unsigned long value
+byte getUnsignedLongOddParity(unsigned long value, byte firstBit=0, byte lastBit=31);
+byte getUnsignedLongOddParity(unsigned long value, byte firstBit, byte lastBit) {
+  bool odd = false;
+  for (byte i=firstBit; i<=lastBit; i++) {
+    if ((value >> i) & 1) odd = !odd;
+  }
+  return (odd ? 0:1);
 }
 
 // Draw current frame of sprite
@@ -698,12 +711,18 @@ void resetBatteryFullStatistics() {
 void sendLoRaTest() {
   #define MAXSTRDATALENGTH 80
   char strData[MAXSTRDATALENGTH+1];
+  unsigned long sendData = 0;
 
-  if (sendLoRa(RCSIGNATURE +
+  // Prepare signal
+  sendData = RCSIGNATURE +
     (((unsigned long) ID & 7) << 24) +
     ((unsigned long) (g_vBat <= LOWBATWARNING) << 23) +
     ((((unsigned long) round(g_vBat*10))&63) << 17) +
-    TESTMESSAGE)) {
+    (TESTMESSAGE<<1);
+  sendData &= 0xFFFFFFFE; // Ensure first bit is free for parity
+  sendData |= getUnsignedLongOddParity(sendData); // Set parity
+  // Send signal
+  if (sendLoRa(sendData)) {
     snprintf(strData,MAXSTRDATALENGTH+1,STR_CONFIRMED);
   } else {
     snprintf(strData,MAXSTRDATALENGTH+1,STR_SENT);
@@ -798,6 +817,13 @@ void changeSetting(byte menuItem) {
 
   if (menuItem == MENUINFOS) maxOptions = MAXINFOPAGES; else maxOptions = MAXOPTIONS;
 
+  // Backup/set rotary encoder start value
+  cli();
+  rotaryValueBackup = v_rotaryValue;
+  currentOption = 0;
+  lastRotaryValue = v_rotaryValue;
+  sei();
+
   switch(menuItem) {
     case MENUDISPLAY:currentOption=g_displayMode;break;
     case MENUSERIAL:currentOption=(g_serialEnabled)?1:0;break;
@@ -807,11 +833,8 @@ void changeSetting(byte menuItem) {
     default: SERIALDEBUG.println("Unknown menu item"); return;
   }
 
-  // Backup/set rotary encoder start value
   cli();
-  rotaryValueBackup = v_rotaryValue;
-  currentOption = 0;
-  lastRotaryValue = v_rotaryValue;
+  v_rotaryValue = currentOption;
   sei();
 
   lastInteractMS = millis();
@@ -1010,6 +1033,7 @@ void menu() {
           batteryView();
           break;
         }
+        // Reset history data and starts
         case MENURESTART: resetIdleTimeHistory();exitLoop = true;break;
         default: exitLoop = true;
       }
@@ -1053,12 +1077,20 @@ void menu() {
 
   // Enable MPU and send start signal
   g_mpu.enableSleep(false);
-  // Send LoRa message
-  sendLoRa(RCSIGNATURE +
+
+  unsigned long sendData = 0;
+
+  // Prepare signal
+  sendData = RCSIGNATURE +
     (((unsigned long) ID & 7) << 24) +
     ((unsigned long) (isBatteryLow()) << 23) +
     ((((unsigned long) round(g_vBat*10))&63) << 17) +
-    STARTMESSAGE);
+    (STARTMESSAGE<<1);
+  sendData &= 0xFFFFFFFE; // Ensure first bit is free for parity
+  sendData |= getUnsignedLongOddParity(sendData); // Set parity
+
+  // Send signal
+  sendLoRa(sendData);
 }
 
 // Check, if acceleration was detected (passive = without updating history and timestamp)
@@ -1111,6 +1143,7 @@ void changeValue(byte menuItem) {
   // Backup/set rotary encoder start value
   cli();
   rotaryValueBackup = v_rotaryValue;
+  v_rotaryValue = currentValue;
   lastRotaryValue = currentValue;
   sei();
 
@@ -1473,19 +1506,25 @@ void loop() {
   if (idleDuration >= g_idleTimeTimeoutS) { // Idle timeout
     SERIALDEBUG.println("Timeout reached");
 
-    // Send LoRa message
-    bool confirmed = sendLoRa(RCSIGNATURE +
+    unsigned long sendData = 0;
+  
+    // Prepare signal
+    sendData = RCSIGNATURE +
       (((unsigned long) ID & 7) << 24) +
       ((unsigned long) (isBatteryLow()) << 23) +
       ((((unsigned long) round(g_vBat*10))&63) << 17) +
-      ENDMESSAGE);
+      (ENDMESSAGE<<1);
+    sendData &= 0xFFFFFFFE; // Ensure first bit is free for parity
+    sendData |= getUnsignedLongOddParity(sendData); // Set parity
+  
+    // Send LoRa message
+    bool confirmed = sendLoRa(sendData);
     showIdleTimeHistory();
 
     g_display.clearDisplay();
     if (confirmed) drawIcon(SCREEN_WIDTH-ICON_WIDTH-1-8,(SCREEN_HEIGHT-ICON_HEIGHT)/2, ICONOK);
     g_display.setFont(&FreeSans12pt7b);
     centerText(STR_FIN);
-    drawIcon(SCREEN_WIDTH-ICON_WIDTH-1-8,(SCREEN_HEIGHT-ICON_HEIGHT)/2, ICONOK);
     g_display.display();
 
     SERIALDEBUG.println("Sleep for button press");
